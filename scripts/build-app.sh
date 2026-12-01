@@ -24,9 +24,12 @@ echo "[2/4] Stopping any running MirrorUse daemon..."
 "$BINARY" daemon-stop >/dev/null 2>&1 || true
 
 echo "[3/4] Packaging $APP_DIR ..."
-mkdir -p "$APP_DIR/Contents/MacOS"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BINARY" "$APP_DIR/Contents/MacOS/MirrorUse"
 chmod +x "$APP_DIR/Contents/MacOS/MirrorUse"
+if [[ -f "$ROOT/assets/AppIcon.icns" ]]; then
+  cp "$ROOT/assets/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+fi
 
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -41,6 +44,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
   <string>MirrorUse</string>
   <key>CFBundleExecutable</key>
   <string>MirrorUse</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
