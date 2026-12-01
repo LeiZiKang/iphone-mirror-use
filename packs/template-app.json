@@ -1,0 +1,30 @@
+{
+  "id": "template-app",
+  "name": "Example App Experience Pack Template",
+  "version": "1.0.0",
+  "description": "Copy this template into ~/.config/iphone-mirror-use/packs/<your-app>.json to teach agents repeatable workflows for any mobile-only app.",
+  "appHints": ["ExampleApp", "Search"],
+  "tips": [
+    "Record app-specific delays, search box quirks, or popup dismissal coordinates here.",
+    "Agents can also append newly discovered tips at runtime via mirror_pack_save."
+  ],
+  "dangerZones": [
+    {
+      "label": "Dismiss / Not Interested button",
+      "reason": "Avoid accidental taps that permanently hide items."
+    }
+  ],
+  "recipes": [
+    {
+      "id": "search_keyword",
+      "description": "Tap the search bar by text, type a query, submit, and return the fresh snapshot.",
+      "params": ["search_label", "query"],
+      "observe": "snapshot",
+      "steps": [
+        { "op": "fill", "target": "text={{search_label}}", "text": "{{query}}", "clearFirst": true, "pressEnter": true },
+        { "op": "wait_change", "timeoutMs": 4500 }
+      ]
+    }
+  ],
+  "updatedAt": "2026-12-01T00:00:00Z"
+}

@@ -1,0 +1,90 @@
+#!/bin/zsh
+# Build mirror-use CLI + MirrorUse.app (LSUIElement background daemon bundle).
+#
+# Signing behavior:
+#   - Set MIRROR_USE_SIGN_ID="<Your Signing Identity>" for a stable TCC permission identity across rebuilds.
+#   - Otherwise auto-detects an installed "Apple Development" certificate if available, falling back to ad-hoc (-).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+APP_DIR="${MIRROR_USE_APP:-$HOME/Applications/MirrorUse.app}"
+BIN_LINK_DIR="${MIRROR_USE_BIN_DIR:-$HOME/.local/bin}"
+
+echo "[1/4] Building release binary via SwiftPM..."
+cd "$ROOT"
+swift build -c release
+
+BINARY="$ROOT/.build/release/mirror-use"
+if [[ ! -x "$BINARY" ]]; then
+  echo "ERROR: Built binary not found at $BINARY" >&2
+  exit 1
+fi
+
+echo "[2/4] Stopping any running MirrorUse daemon..."
+"$BINARY" daemon-stop >/dev/null 2>&1 || true
+
+echo "[3/4] Packaging $APP_DIR ..."
+mkdir -p "$APP_DIR/Contents/MacOS"
+cp "$BINARY" "$APP_DIR/Contents/MacOS/MirrorUse"
+chmod +x "$APP_DIR/Contents/MacOS/MirrorUse"
+
+cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>dev.iphone-mirror-use.host</string>
+  <key>CFBundleName</key>
+  <string>MirrorUse</string>
+  <key>CFBundleDisplayName</key>
+  <string>MirrorUse</string>
+  <key>CFBundleExecutable</key>
+  <string>MirrorUse</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+
+SIGN_ID="${MIRROR_USE_SIGN_ID:-}"
+if [[ -z "$SIGN_ID" ]]; then
+  AUTO_CERT="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/ {print $2; exit}' || true)"
+  if [[ -n "$AUTO_CERT" ]]; then
+    SIGN_ID="$AUTO_CERT"
+  else
+    SIGN_ID="-"
+  fi
+fi
+
+echo "[4/4] Signing $APP_DIR with identity: $SIGN_ID"
+codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
+
+mkdir -p "$BIN_LINK_DIR"
+ln -sf "$APP_DIR/Contents/MacOS/MirrorUse" "$BIN_LINK_DIR/mirror-use"
+
+# Seed starter ios-system experience pack if user packs dir does not have one yet.
+USER_PACKS="$HOME/.config/iphone-mirror-use/packs"
+mkdir -p "$USER_PACKS"
+if [[ ! -f "$USER_PACKS/ios-system.json" && -f "$ROOT/packs/ios-system.json" ]]; then
+  cp "$ROOT/packs/ios-system.json" "$USER_PACKS/ios-system.json"
+fi
+
+echo ""
+echo "Built & installed:"
+echo "  Daemon app : $APP_DIR"
+echo "  CLI binary : $BIN_LINK_DIR/mirror-use"
+echo "  Packs dir  : $USER_PACKS"
+echo ""
+echo "Next: Grant Accessibility + Screen Recording to MirrorUse.app once, then run:"
+echo "  $BIN_LINK_DIR/mirror-use doctor"

@@ -1,0 +1,62 @@
+{
+  "id": "ios-system",
+  "name": "iOS System Navigation",
+  "version": "1.0.0",
+  "description": "Core macOS iPhone Mirroring system navigation recipes and safety rules applicable to every iOS app.",
+  "appHints": [],
+  "tips": [
+    "Keep clicks above safe_y (windowHeight - 34, e.g. y <= 850 on a 401x884 window) to avoid accidentally triggering the iOS Home bar gesture.",
+    "Use 'home' (Cmd+1), 'app_switcher' (Cmd+2), and 'spotlight' (Cmd+3) instead of swiping the bottom edge.",
+    "Prefer mirror_snapshot (@ref text map) first for speed; only request screenshots when icons, avatars, or non-text layout matter.",
+    "Use mirror_fill or mirror_batch with settle=true and observe='snapshot' to collapse multiple actions into one fast turn."
+  ],
+  "dangerZones": [
+    {
+      "label": "iOS Home Indicator",
+      "reason": "Clicking or starting swipes within the bottom ~34pt triggers the Home gesture and backgrounds the current app."
+    }
+  ],
+  "recipes": [
+    {
+      "id": "open_app_via_spotlight",
+      "description": "Open any iOS app by name using Spotlight (Cmd+3) without hunting across Home Screen pages.",
+      "params": ["app_name"],
+      "observe": "snapshot",
+      "steps": [
+        { "op": "key", "key": "spotlight" },
+        { "op": "wait", "ms": 450 },
+        { "op": "type", "text": "{{app_name}}", "pressEnter": true },
+        { "op": "wait_change", "timeoutMs": 3500 }
+      ]
+    },
+    {
+      "id": "go_home",
+      "description": "Return to the iPhone Home Screen cleanly via Cmd+1.",
+      "params": [],
+      "observe": "snapshot",
+      "steps": [
+        { "op": "key", "key": "home" },
+        { "op": "wait_change", "timeoutMs": 2000 }
+      ]
+    },
+    {
+      "id": "scroll_page_down",
+      "description": "Scroll one comfortable viewport downward with overlap so nothing is skipped.",
+      "params": [],
+      "observe": "snapshot",
+      "steps": [
+        { "op": "scroll", "direction": "down", "deltaY": -40, "steps": 10 }
+      ]
+    },
+    {
+      "id": "scroll_page_up",
+      "description": "Scroll one comfortable viewport upward.",
+      "params": [],
+      "observe": "snapshot",
+      "steps": [
+        { "op": "scroll", "direction": "up", "deltaY": 40, "steps": 10 }
+      ]
+    }
+  ],
+  "updatedAt": "2026-12-01T00:00:00Z"
+}

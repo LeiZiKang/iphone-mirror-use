@@ -1,0 +1,10 @@
+.DS_Store
+.build/
+.swiftpm/
+*.xcodeproj
+*.xcworkspace
+build/
+dist/
+*.log
+*.sock
+/tmp/

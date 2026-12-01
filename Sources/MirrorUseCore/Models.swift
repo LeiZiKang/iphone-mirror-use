@@ -1,0 +1,772 @@
+import Foundation
+
+public enum MirrorUseVersion {
+    public static let current = "0.1.0"
+    public static let bundleIdentifier = "com.apple.ScreenContinuity"
+    public static let hostBundleIdentifier = "dev.iphone-mirror-use.host"
+}
+
+public struct RectDTO: Codable, Equatable, Sendable {
+    public let x: Double
+    public let y: Double
+    public let width: Double
+    public let height: Double
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+}
+
+public struct PointDTO: Codable, Equatable, Sendable {
+    public let x: Double
+    public let y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+}
+
+public struct PermissionStatus: Codable, Equatable, Sendable {
+    public let accessibility: Bool
+    public let postEvent: Bool
+    public let screenRecording: Bool
+
+    public init(accessibility: Bool, postEvent: Bool, screenRecording: Bool) {
+        self.accessibility = accessibility
+        self.postEvent = postEvent
+        self.screenRecording = screenRecording
+    }
+}
+
+public enum MirrorScreenState: String, Codable, Sendable {
+    case ready
+    case locked
+    case inUse = "in_use"
+    case paused
+    case connecting
+    case notRunning = "not_running"
+    case windowNotFound = "window_not_found"
+    case unknown
+}
+
+public enum ObserveMode: String, Codable, Sendable {
+    case none
+    case snapshot
+    case screenshot
+    case both
+}
+
+public struct MirrorWindowInfo: Codable, Equatable, Sendable {
+    public let pid: Int32
+    public let windowID: UInt32
+    public let title: String
+    public let frame: RectDTO
+    public let backingScale: Double
+    public let isOnScreen: Bool
+    public let isFrontmost: Bool
+
+    public init(
+        pid: Int32,
+        windowID: UInt32,
+        title: String,
+        frame: RectDTO,
+        backingScale: Double,
+        isOnScreen: Bool,
+        isFrontmost: Bool
+    ) {
+        self.pid = pid
+        self.windowID = windowID
+        self.title = title
+        self.frame = frame
+        self.backingScale = backingScale
+        self.isOnScreen = isOnScreen
+        self.isFrontmost = isFrontmost
+    }
+}
+
+public struct StatusResponse: Codable, Sendable {
+    public let version: String
+    public let mode: String
+    public let running: Bool
+    public let screenState: MirrorScreenState
+    public let stateHint: String?
+    public let window: MirrorWindowInfo?
+    public let permissions: PermissionStatus
+    public let homeIndicatorSafeMaxY: Double?
+    public let activeSnapshotId: Int
+
+    public init(
+        version: String = MirrorUseVersion.current,
+        mode: String,
+        running: Bool,
+        screenState: MirrorScreenState,
+        stateHint: String? = nil,
+        window: MirrorWindowInfo?,
+        permissions: PermissionStatus,
+        homeIndicatorSafeMaxY: Double?,
+        activeSnapshotId: Int = 0
+    ) {
+        self.version = version
+        self.mode = mode
+        self.running = running
+        self.screenState = screenState
+        self.stateHint = stateHint
+        self.window = window
+        self.permissions = permissions
+        self.homeIndicatorSafeMaxY = homeIndicatorSafeMaxY
+        self.activeSnapshotId = activeSnapshotId
+    }
+}
+
+public struct ScreenshotOptions: Codable, Sendable {
+    public var scale: Double
+    public var format: String
+    public var quality: Double
+    public var crop: [Double]?
+    public var grid: Bool
+    public var gridStep: Int
+    public var annotate: Bool
+    public var outPath: String?
+    public var includeBase64: Bool
+    public var detectState: Bool
+
+    public init(
+        scale: Double = 1.0,
+        format: String = "jpeg",
+        quality: Double = 0.78,
+        crop: [Double]? = nil,
+        grid: Bool = false,
+        gridStep: Int = 50,
+        annotate: Bool = false,
+        outPath: String? = nil,
+        includeBase64: Bool = true,
+        detectState: Bool = false
+    ) {
+        self.scale = scale
+        self.format = format
+        self.quality = quality
+        self.crop = crop
+        self.grid = grid
+        self.gridStep = gridStep
+        self.annotate = annotate
+        self.outPath = outPath
+        self.includeBase64 = includeBase64
+        self.detectState = detectState
+    }
+}
+
+public struct ScreenshotResult: Codable, Sendable {
+    public let windowWidth: Double
+    public let windowHeight: Double
+    public let imageWidth: Int
+    public let imageHeight: Int
+    public let scale: Double
+    public let format: String
+    public let mimeType: String
+    public let crop: [Double]?
+    public let outPath: String?
+    public let base64: String?
+    public let byteCount: Int
+    public let screenState: MirrorScreenState?
+    public let stateHint: String?
+    public let focusStolen: Bool
+    public let cursorMoved: Bool
+    public let elapsedMs: Int
+
+    public init(
+        windowWidth: Double,
+        windowHeight: Double,
+        imageWidth: Int,
+        imageHeight: Int,
+        scale: Double,
+        format: String,
+        mimeType: String,
+        crop: [Double]?,
+        outPath: String?,
+        base64: String?,
+        byteCount: Int,
+        screenState: MirrorScreenState? = nil,
+        stateHint: String? = nil,
+        focusStolen: Bool = false,
+        cursorMoved: Bool = false,
+        elapsedMs: Int = 0
+    ) {
+        self.windowWidth = windowWidth
+        self.windowHeight = windowHeight
+        self.imageWidth = imageWidth
+        self.imageHeight = imageHeight
+        self.scale = scale
+        self.format = format
+        self.mimeType = mimeType
+        self.crop = crop
+        self.outPath = outPath
+        self.base64 = base64
+        self.byteCount = byteCount
+        self.screenState = screenState
+        self.stateHint = stateHint
+        self.focusStolen = focusStolen
+        self.cursorMoved = cursorMoved
+        self.elapsedMs = elapsedMs
+    }
+}
+
+public struct OCRItem: Codable, Equatable, Sendable {
+    public let text: String
+    public let confidence: Double
+    public let box: RectDTO
+    public let center: PointDTO
+
+    public init(text: String, confidence: Double, box: RectDTO, center: PointDTO) {
+        self.text = text
+        self.confidence = confidence
+        self.box = box
+        self.center = center
+    }
+}
+
+public struct OCRResult: Codable, Sendable {
+    public let windowWidth: Double
+    public let windowHeight: Double
+    public let screenState: MirrorScreenState
+    public let stateHint: String?
+    public let count: Int
+    public let items: [OCRItem]
+
+    public init(
+        windowWidth: Double,
+        windowHeight: Double,
+        screenState: MirrorScreenState,
+        stateHint: String?,
+        items: [OCRItem]
+    ) {
+        self.windowWidth = windowWidth
+        self.windowHeight = windowHeight
+        self.screenState = screenState
+        self.stateHint = stateHint
+        self.count = items.count
+        self.items = items
+    }
+}
+
+public struct ActionReceipt: Codable, Sendable {
+    public let ok: Bool
+    public let action: String
+    public let detail: String
+    public let focusStolen: Bool
+    public let cursorMoved: Bool
+    public let frontmostAppBefore: String?
+    public let frontmostAppAfter: String?
+    public let deliveryMethod: String
+    public let elapsedMs: Int
+    public let snapshot: SnapshotResult?
+    public let screenshot: ScreenshotResult?
+    public let matchedItem: OCRItem?
+
+    public init(
+        ok: Bool = true,
+        action: String,
+        detail: String,
+        focusStolen: Bool,
+        cursorMoved: Bool,
+        frontmostAppBefore: String?,
+        frontmostAppAfter: String?,
+        deliveryMethod: String,
+        elapsedMs: Int = 0,
+        snapshot: SnapshotResult? = nil,
+        screenshot: ScreenshotResult? = nil,
+        matchedItem: OCRItem? = nil
+    ) {
+        self.ok = ok
+        self.action = action
+        self.detail = detail
+        self.focusStolen = focusStolen
+        self.cursorMoved = cursorMoved
+        self.frontmostAppBefore = frontmostAppBefore
+        self.frontmostAppAfter = frontmostAppAfter
+        self.deliveryMethod = deliveryMethod
+        self.elapsedMs = elapsedMs
+        self.snapshot = snapshot
+        self.screenshot = screenshot
+        self.matchedItem = matchedItem
+    }
+}
+
+public struct ClickRequest: Codable, Sendable {
+    /// Optional semantic target: `@3`, `ref=3`, `text=Sign in`, `text="Exact"`. Takes precedence over x/y.
+    public var target: String?
+    public var occurrence: Int
+    public var x: Double?
+    public var y: Double?
+    public var normalized: Bool
+    public var clicks: Int
+    public var button: String
+    public var holdMs: Int
+    public var waitAfterMs: Int
+    public var settle: Bool
+    public var observe: ObserveMode
+    public var screenshotOptions: ScreenshotOptions?
+
+    public init(
+        target: String? = nil,
+        occurrence: Int = 0,
+        x: Double? = nil,
+        y: Double? = nil,
+        normalized: Bool = false,
+        clicks: Int = 1,
+        button: String = "left",
+        holdMs: Int = 40,
+        waitAfterMs: Int = 0,
+        settle: Bool = false,
+        observe: ObserveMode = .none,
+        screenshotOptions: ScreenshotOptions? = nil
+    ) {
+        self.target = target
+        self.occurrence = occurrence
+        self.x = x
+        self.y = y
+        self.normalized = normalized
+        self.clicks = clicks
+        self.button = button
+        self.holdMs = holdMs
+        self.waitAfterMs = waitAfterMs
+        self.settle = settle
+        self.observe = observe
+        self.screenshotOptions = screenshotOptions
+    }
+}
+
+public struct FillRequest: Codable, Sendable {
+    public var target: String?
+    public var occurrence: Int
+    public var x: Double?
+    public var y: Double?
+    public var normalized: Bool
+    public var text: String
+    public var clearFirst: Bool
+    public var pressEnter: Bool
+    public var focusDelayMs: Int
+    public var charDelayMs: Int
+    public var waitAfterMs: Int
+    public var settle: Bool
+    public var observe: ObserveMode
+    public var screenshotOptions: ScreenshotOptions?
+
+    public init(
+        target: String? = nil,
+        occurrence: Int = 0,
+        x: Double? = nil,
+        y: Double? = nil,
+        normalized: Bool = false,
+        text: String,
+        clearFirst: Bool = false,
+        pressEnter: Bool = false,
+        focusDelayMs: Int = 220,
+        charDelayMs: Int = 16,
+        waitAfterMs: Int = 0,
+        settle: Bool = false,
+        observe: ObserveMode = .none,
+        screenshotOptions: ScreenshotOptions? = nil
+    ) {
+        self.target = target
+        self.occurrence = occurrence
+        self.x = x
+        self.y = y
+        self.normalized = normalized
+        self.text = text
+        self.clearFirst = clearFirst
+        self.pressEnter = pressEnter
+        self.focusDelayMs = focusDelayMs
+        self.charDelayMs = charDelayMs
+        self.waitAfterMs = waitAfterMs
+        self.settle = settle
+        self.observe = observe
+        self.screenshotOptions = screenshotOptions
+    }
+}
+
+public struct SwipeRequest: Codable, Sendable {
+    public var x1: Double
+    public var y1: Double
+    public var x2: Double
+    public var y2: Double
+    public var normalized: Bool
+    public var durationMs: Int
+    public var steps: Int
+    public var waitAfterMs: Int
+    public var settle: Bool
+    public var observe: ObserveMode
+    public var screenshotOptions: ScreenshotOptions?
+
+    public init(
+        x1: Double,
+        y1: Double,
+        x2: Double,
+        y2: Double,
+        normalized: Bool = false,
+        durationMs: Int = 320,
+        steps: Int = 20,
+        waitAfterMs: Int = 0,
+        settle: Bool = false,
+        observe: ObserveMode = .none,
+        screenshotOptions: ScreenshotOptions? = nil
+    ) {
+        self.x1 = x1
+        self.y1 = y1
+        self.x2 = x2
+        self.y2 = y2
+        self.normalized = normalized
+        self.durationMs = durationMs
+        self.steps = steps
+        self.waitAfterMs = waitAfterMs
+        self.settle = settle
+        self.observe = observe
+        self.screenshotOptions = screenshotOptions
+    }
+}
+
+public struct ScrollRequest: Codable, Sendable {
+    public var x: Double?
+    public var y: Double?
+    public var normalized: Bool
+    public var direction: String?
+    public var deltaX: Int
+    public var deltaY: Int
+    public var steps: Int
+    public var stepDelayMs: Int
+    public var usePhase: Bool
+    public var allowFocusFallback: Bool
+    public var waitAfterMs: Int
+    public var settle: Bool
+    public var observe: ObserveMode
+    public var screenshotOptions: ScreenshotOptions?
+
+    public init(
+        x: Double? = nil,
+        y: Double? = nil,
+        normalized: Bool = false,
+        direction: String? = nil,
+        deltaX: Int = 0,
+        deltaY: Int = -45,
+        steps: Int = 8,
+        stepDelayMs: Int = 14,
+        usePhase: Bool = false,
+        allowFocusFallback: Bool = true,
+        waitAfterMs: Int = 0,
+        settle: Bool = false,
+        observe: ObserveMode = .none,
+        screenshotOptions: ScreenshotOptions? = nil
+    ) {
+        self.x = x
+        self.y = y
+        self.normalized = normalized
+        self.direction = direction
+        self.deltaX = deltaX
+        self.deltaY = deltaY
+        self.steps = steps
+        self.stepDelayMs = stepDelayMs
+        self.usePhase = usePhase
+        self.allowFocusFallback = allowFocusFallback
+        self.waitAfterMs = waitAfterMs
+        self.settle = settle
+        self.observe = observe
+        self.screenshotOptions = screenshotOptions
+    }
+}
+
+public struct TypeRequest: Codable, Sendable {
+    public var text: String
+    public var pressEnter: Bool
+    public var clearFirst: Bool
+    public var charDelayMs: Int
+    public var waitAfterMs: Int
+    public var settle: Bool
+    public var observe: ObserveMode
+    public var screenshotOptions: ScreenshotOptions?
+
+    public init(
+        text: String,
+        pressEnter: Bool = false,
+        clearFirst: Bool = false,
+        charDelayMs: Int = 16,
+        waitAfterMs: Int = 0,
+        settle: Bool = false,
+        observe: ObserveMode = .none,
+        screenshotOptions: ScreenshotOptions? = nil
+    ) {
+        self.text = text
+        self.pressEnter = pressEnter
+        self.clearFirst = clearFirst
+        self.charDelayMs = charDelayMs
+        self.waitAfterMs = waitAfterMs
+        self.settle = settle
+        self.observe = observe
+        self.screenshotOptions = screenshotOptions
+    }
+}
+
+public struct KeyRequest: Codable, Sendable {
+    public var key: String
+    public var repeatCount: Int
+    public var waitAfterMs: Int
+    public var settle: Bool
+    public var observe: ObserveMode
+    public var screenshotOptions: ScreenshotOptions?
+
+    public init(
+        key: String,
+        repeatCount: Int = 1,
+        waitAfterMs: Int = 0,
+        settle: Bool = false,
+        observe: ObserveMode = .none,
+        screenshotOptions: ScreenshotOptions? = nil
+    ) {
+        self.key = key
+        self.repeatCount = repeatCount
+        self.waitAfterMs = waitAfterMs
+        self.settle = settle
+        self.observe = observe
+        self.screenshotOptions = screenshotOptions
+    }
+}
+
+public struct OCRRequest: Codable, Sendable {
+    public var query: String?
+    public var caseSensitive: Bool
+    public var fast: Bool
+    public var crop: [Double]?
+
+    public init(query: String? = nil, caseSensitive: Bool = false, fast: Bool = false, crop: [Double]? = nil) {
+        self.query = query
+        self.caseSensitive = caseSensitive
+        self.fast = fast
+        self.crop = crop
+    }
+}
+
+public struct ClickTextRequest: Codable, Sendable {
+    public var query: String
+    public var exact: Bool
+    public var occurrence: Int
+    public var clicks: Int
+    public var holdMs: Int
+    public var waitAfterMs: Int
+    public var settle: Bool
+    public var observe: ObserveMode
+    public var screenshotOptions: ScreenshotOptions?
+
+    public init(
+        query: String,
+        exact: Bool = false,
+        occurrence: Int = 0,
+        clicks: Int = 1,
+        holdMs: Int = 40,
+        waitAfterMs: Int = 0,
+        settle: Bool = false,
+        observe: ObserveMode = .none,
+        screenshotOptions: ScreenshotOptions? = nil
+    ) {
+        self.query = query
+        self.exact = exact
+        self.occurrence = occurrence
+        self.clicks = clicks
+        self.holdMs = holdMs
+        self.waitAfterMs = waitAfterMs
+        self.settle = settle
+        self.observe = observe
+        self.screenshotOptions = screenshotOptions
+    }
+}
+
+public struct WaitTextRequest: Codable, Sendable {
+    public var query: String
+    public var disappear: Bool
+    public var timeoutMs: Int
+    public var pollIntervalMs: Int
+    public var observe: ObserveMode
+    public var screenshotOptions: ScreenshotOptions?
+
+    public init(
+        query: String,
+        disappear: Bool = false,
+        timeoutMs: Int = 10_000,
+        pollIntervalMs: Int = 350,
+        observe: ObserveMode = .snapshot,
+        screenshotOptions: ScreenshotOptions? = nil
+    ) {
+        self.query = query
+        self.disappear = disappear
+        self.timeoutMs = timeoutMs
+        self.pollIntervalMs = pollIntervalMs
+        self.observe = observe
+        self.screenshotOptions = screenshotOptions
+    }
+}
+
+public struct WaitChangeRequest: Codable, Sendable {
+    public var timeoutMs: Int
+    public var stableMs: Int
+    public var changeThreshold: Double
+    public var observe: ObserveMode
+    public var screenshotOptions: ScreenshotOptions?
+
+    public init(
+        timeoutMs: Int = 4_000,
+        stableMs: Int = 250,
+        changeThreshold: Double = 0.012,
+        observe: ObserveMode = .snapshot,
+        screenshotOptions: ScreenshotOptions? = nil
+    ) {
+        self.timeoutMs = timeoutMs
+        self.stableMs = stableMs
+        self.changeThreshold = changeThreshold
+        self.observe = observe
+        self.screenshotOptions = screenshotOptions
+    }
+}
+
+public struct BatchStep: Codable, Sendable {
+    public var op: String
+    public var target: String?
+    public var occurrence: Int?
+    public var x: Double?
+    public var y: Double?
+    public var x1: Double?
+    public var y1: Double?
+    public var x2: Double?
+    public var y2: Double?
+    public var normalized: Bool?
+    public var clicks: Int?
+    public var holdMs: Int?
+    public var durationMs: Int?
+    public var steps: Int?
+    public var direction: String?
+    public var deltaX: Int?
+    public var deltaY: Int?
+    public var text: String?
+    public var key: String?
+    public var pressEnter: Bool?
+    public var clearFirst: Bool?
+    public var repeatCount: Int?
+    public var query: String?
+    public var disappear: Bool?
+    public var timeoutMs: Int?
+    public var ms: Int?
+}
+
+public struct BatchRequest: Codable, Sendable {
+    public var actions: [BatchStep]
+    public var settleAfter: Bool
+    public var observe: ObserveMode
+    public var screenshotOptions: ScreenshotOptions?
+
+    public init(
+        actions: [BatchStep],
+        settleAfter: Bool = true,
+        observe: ObserveMode = .snapshot,
+        screenshotOptions: ScreenshotOptions? = nil
+    ) {
+        self.actions = actions
+        self.settleAfter = settleAfter
+        self.observe = observe
+        self.screenshotOptions = screenshotOptions
+    }
+}
+
+public struct BatchResult: Codable, Sendable {
+    public let ok: Bool
+    public let completed: Int
+    public let total: Int
+    public let focusStolen: Bool
+    public let cursorMoved: Bool
+    public let elapsedMs: Int
+    public let receipts: [ActionReceipt]
+    public let snapshot: SnapshotResult?
+    public let screenshot: ScreenshotResult?
+
+    public init(
+        ok: Bool,
+        completed: Int,
+        total: Int,
+        focusStolen: Bool,
+        cursorMoved: Bool,
+        elapsedMs: Int,
+        receipts: [ActionReceipt],
+        snapshot: SnapshotResult?,
+        screenshot: ScreenshotResult?
+    ) {
+        self.ok = ok
+        self.completed = completed
+        self.total = total
+        self.focusStolen = focusStolen
+        self.cursorMoved = cursorMoved
+        self.elapsedMs = elapsedMs
+        self.receipts = receipts
+        self.snapshot = snapshot
+        self.screenshot = screenshot
+    }
+}
+
+public enum MirrorUseError: Error, LocalizedError, Sendable {
+    case notRunning
+    case windowNotFound
+    case permissionDenied(String)
+    case captureFailed(String)
+    case inputFailed(String)
+    case textNotFound(String)
+    case timeout(String)
+    case invalidArgument(String)
+    case transportError(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .notRunning:
+            return "iPhone Mirroring (com.apple.ScreenContinuity) is not running. Open iPhone Mirroring.app first."
+        case .windowNotFound:
+            return "iPhone Mirroring window was not found (it may be minimized or closed)."
+        case .permissionDenied(let detail):
+            return "Permission denied: \(detail)"
+        case .captureFailed(let detail):
+            return "Screenshot capture failed: \(detail)"
+        case .inputFailed(let detail):
+            return "Background input failed: \(detail)"
+        case .textNotFound(let q):
+            return "Text not found on iPhone Mirroring screen: \"\(q)\""
+        case .timeout(let detail):
+            return "Timed out: \(detail)"
+        case .invalidArgument(let detail):
+            return "Invalid argument: \(detail)"
+        case .transportError(let detail):
+            return "Daemon transport error: \(detail)"
+        }
+    }
+}
+
+public struct DaemonRequest: Codable, Sendable {
+    public let id: String
+    public let method: String
+    public let paramsJSON: Data?
+
+    public init(id: String = UUID().uuidString, method: String, paramsJSON: Data? = nil) {
+        self.id = id
+        self.method = method
+        self.paramsJSON = paramsJSON
+    }
+}
+
+public struct DaemonResponse: Codable, Sendable {
+    public let id: String
+    public let ok: Bool
+    public let resultJSON: Data?
+    public let error: String?
+
+    public init(id: String, ok: Bool, resultJSON: Data? = nil, error: String? = nil) {
+        self.id = id
+        self.ok = ok
+        self.resultJSON = resultJSON
+        self.error = error
+    }
+}

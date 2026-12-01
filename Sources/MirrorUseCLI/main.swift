@@ -1,0 +1,606 @@
+import AppKit
+import Foundation
+import MirrorUseCore
+
+final class CommandExecutor: @unchecked Sendable {
+    let direct: Bool
+    let socketPath: String
+    private let localEngine: MirrorEngine
+
+    init(direct: Bool, socketPath: String) {
+        self.direct = direct
+        self.socketPath = socketPath
+        self.localEngine = MirrorEngine(modeName: direct ? "direct" : "direct-auto")
+    }
+
+    func call<P: Encodable>(method: String, params: P?) async throws -> Data {
+        let paramsData: Data? = try params.map { try JSONEncoder().encode($0) }
+        let req = DaemonRequest(method: method, paramsJSON: paramsData)
+
+        if direct {
+            let resp = await localEngine.dispatch(req)
+            if resp.ok, let result = resp.resultJSON {
+                return result
+            }
+            throw MirrorUseError.transportError(resp.error ?? "Direct execution failed.")
+        }
+
+        // If the current host process (e.g. Antigravity / Claude Code / Terminal) already has
+        // Accessibility + Screen Recording permissions and MirrorUse.app daemon is not running or
+        // lacks permissions, seamlessly execute in-process so it works out of the box.
+        let localPerms = WindowLocator.permissions()
+        let localReady = (localPerms.accessibility || localPerms.postEvent) && localPerms.screenRecording
+
+        if !FileManager.default.fileExists(atPath: SocketTransport.defaultAppBundlePath) || (localReady && !SocketTransport.isDaemonAlive(socketPath: socketPath)) {
+            let resp = await localEngine.dispatch(req)
+            if resp.ok, let result = resp.resultJSON {
+                return result
+            }
+            throw MirrorUseError.inputFailed(resp.error ?? "Direct execution failed.")
+        }
+
+        do {
+            let resp = try SocketTransport.send(req, socketPath: socketPath, autoStart: true)
+            if resp.ok, let result = resp.resultJSON {
+                return result
+            }
+            if localReady, let err = resp.error, err.localizedCaseInsensitiveContains("permission") {
+                let fallback = await localEngine.dispatch(req)
+                if fallback.ok, let result = fallback.resultJSON {
+                    return result
+                }
+            }
+            throw MirrorUseError.inputFailed(resp.error ?? "Daemon returned error.")
+        } catch {
+            if localReady {
+                let fallback = await localEngine.dispatch(req)
+                if fallback.ok, let result = fallback.resultJSON {
+                    return result
+                }
+            }
+            throw error
+        }
+    }
+}
+
+@main
+struct MirrorUseCLIApp {
+    static func main() async {
+        let rawArgs = Array(CommandLine.arguments.dropFirst())
+        var direct = false
+        var socketPath = SocketTransport.defaultSocketPath
+
+        // Extract global flags (--direct, --socket <path>) anywhere in argv
+        var args: [String] = []
+        var i = 0
+        while i < rawArgs.count {
+            let a = rawArgs[i]
+            if a == "--direct" {
+                direct = true
+                i += 1
+            } else if a == "--socket", i + 1 < rawArgs.count {
+                socketPath = rawArgs[i + 1]
+                i += 2
+            } else {
+                args.append(a)
+                i += 1
+            }
+        }
+
+        guard let cmd = args.first else {
+            printUsage()
+            exit(0)
+        }
+        let rest = Array(args.dropFirst())
+
+        if cmd == "-h" || cmd == "--help" || cmd == "help" {
+            printUsage()
+            exit(0)
+        }
+        if cmd == "-v" || cmd == "--version" || cmd == "version" {
+            print("iphone-mirror-use \(MirrorUseVersion.current)")
+            exit(0)
+        }
+        if cmd == "skill" {
+            print(SkillGuide.text)
+            exit(0)
+        }
+
+        // Daemon server mode (launched inside MirrorUse.app bundle)
+        if cmd == "daemon" {
+            // Initialize NSApplication as accessory/headless so AppKit/ScreenCaptureKit work cleanly without dock icon or focus steal.
+            let app = NSApplication.shared
+            app.setActivationPolicy(.prohibited)
+            let engine = MirrorEngine(modeName: "daemon")
+            do {
+                try SocketTransport.runServer(socketPath: socketPath, engine: engine)
+            } catch {
+                fputs("ERROR: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        }
+
+        if cmd == "daemon-start" {
+            do {
+                try SocketTransport.launchDaemonBundle(socketPath: socketPath)
+                print("{\"ok\":true,\"socket\":\"\(socketPath)\"}")
+                exit(0)
+            } catch {
+                fputs("ERROR: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        }
+
+        if cmd == "daemon-stop" {
+            if let resp = try? SocketTransport.send(DaemonRequest(method: "shutdown"), socketPath: socketPath, autoStart: false), resp.ok {
+                print("{\"ok\":true,\"stopped\":true}")
+            } else {
+                print("{\"ok\":true,\"stopped\":false,\"note\":\"daemon was not running\"}")
+            }
+            exit(0)
+        }
+
+        let executor = CommandExecutor(direct: direct, socketPath: socketPath)
+
+        if cmd == "mcp" {
+            let server = MCPServer(executor: executor)
+            await server.run()
+            exit(0)
+        }
+
+        do {
+            try await runCLI(cmd: cmd, args: rest, executor: executor, socketPath: socketPath)
+        } catch {
+            let errObj: [String: Any] = ["ok": false, "error": error.localizedDescription]
+            if let data = try? JSONSerialization.data(withJSONObject: errObj),
+               let str = String(data: data, encoding: .utf8) {
+                fputs("\(str)\n", stderr)
+            } else {
+                fputs("ERROR: \(error.localizedDescription)\n", stderr)
+            }
+            exit(1)
+        }
+    }
+
+    static func runCLI(cmd: String, args: [String], executor: CommandExecutor, socketPath: String) async throws {
+        let decoder = JSONDecoder()
+
+        switch cmd {
+        case "doctor":
+            let appInstalled = FileManager.default.fileExists(atPath: SocketTransport.defaultAppBundlePath)
+            let daemonAlive = SocketTransport.isDaemonAlive(socketPath: socketPath)
+            let data = try await executor.call(method: "status", params: nil as [String: String]?)
+            let status = try decoder.decode(StatusResponse.self, from: data)
+            print("iphone-mirror-use doctor (v\(MirrorUseVersion.current))")
+            print("  Host app bundle : \(SocketTransport.defaultAppBundlePath) [\(appInstalled ? "installed" : "missing - run ./scripts/build-app.sh")]")
+            print("  Daemon socket   : \(socketPath) [\(daemonAlive ? "running" : "stopped")]")
+            print("  Execution mode  : \(status.mode)")
+            print("  Accessibility   : \(status.permissions.accessibility ? "GRANTED" : "MISSING")")
+            print("  PostEvent       : \(status.permissions.postEvent ? "GRANTED" : "MISSING")")
+            print("  Screen Recording: \(status.permissions.screenRecording ? "GRANTED" : "MISSING")")
+            print("  iPhone Mirroring: \(status.running ? "running" : "NOT RUNNING") (state=\(status.screenState.rawValue))")
+            if let win = status.window {
+                print("  Window          : id=\(win.windowID) pid=\(win.pid) frame=(\(Int(win.frame.x)),\(Int(win.frame.y)) \(Int(win.frame.width))x\(Int(win.frame.height))) scale=\(win.backingScale) frontmost=\(win.isFrontmost)")
+            }
+            if let hint = status.stateHint {
+                print("  Hint            : \(hint)")
+            }
+
+        case "status":
+            let data = try await executor.call(method: "status", params: nil as [String: String]?)
+            printPrettyData(data)
+
+        case "snapshot":
+            let opts = SnapshotOptions(
+                fast: hasFlag(args, "--fast"),
+                withScreenshot: flagValue(args, "--with-screenshot") != nil || hasFlag(args, "--with-screenshot"),
+                annotate: !hasFlag(args, "--no-annotate"),
+                grid: hasFlag(args, "--grid"),
+                scale: doubleFlag(args, "--scale") ?? 1.0,
+                format: flagValue(args, "--format") ?? "jpeg",
+                quality: doubleFlag(args, "--quality") ?? 0.78,
+                outPath: flagValue(args, "--with-screenshot") ?? flagValue(args, "--out"),
+                includeBase64: hasFlag(args, "--base64")
+            )
+            let data = try await executor.call(method: "snapshot", params: opts)
+            if hasFlag(args, "--json") {
+                printPrettyData(data)
+            } else {
+                let snap = try decoder.decode(SnapshotResult.self, from: data)
+                print(snap.text)
+                if let saved = snap.screenshot?.outPath {
+                    print("(screenshot saved: \(saved) | \(snap.elapsedMs)ms)")
+                } else {
+                    print("(elapsed: \(snap.elapsedMs)ms)")
+                }
+            }
+
+        case "screenshot":
+            let crop = flagValue(args, "--crop").flatMap { parseDoubleCSV($0) }
+            let outPath = flagValue(args, "--out") ?? flagValue(args, "-o")
+            let opts = ScreenshotOptions(
+                scale: doubleFlag(args, "--scale") ?? 1.0,
+                format: flagValue(args, "--format") ?? (outPath?.hasSuffix(".png") == true ? "png" : "jpeg"),
+                quality: doubleFlag(args, "--quality") ?? 0.78,
+                crop: crop,
+                grid: hasFlag(args, "--grid"),
+                gridStep: intFlag(args, "--grid-step") ?? 50,
+                annotate: hasFlag(args, "--annotate"),
+                outPath: outPath,
+                includeBase64: hasFlag(args, "--base64") || outPath == nil,
+                detectState: hasFlag(args, "--detect-state")
+            )
+            let data = try await executor.call(method: "screenshot", params: opts)
+            printPrettyData(data)
+
+        case "ocr":
+            let req = OCRRequest(
+                query: flagValue(args, "--query") ?? positionalArgs(args).first,
+                caseSensitive: hasFlag(args, "--case-sensitive"),
+                fast: hasFlag(args, "--fast"),
+                crop: flagValue(args, "--crop").flatMap { parseDoubleCSV($0) }
+            )
+            let data = try await executor.call(method: "ocr", params: req)
+            printPrettyData(data)
+
+        case "click", "long-press":
+            let pos = positionalArgs(args)
+            var target = flagValue(args, "--target")
+            var x: Double? = nil
+            var y: Double? = nil
+            if target == nil {
+                if pos.count == 1 {
+                    target = pos[0]
+                } else if pos.count >= 2, let px = Double(pos[0]), let py = Double(pos[1]) {
+                    x = px; y = py
+                }
+            }
+            let req = ClickRequest(
+                target: target,
+                occurrence: intFlag(args, "--occurrence") ?? 0,
+                x: x,
+                y: y,
+                normalized: hasFlag(args, "--normalized"),
+                clicks: intFlag(args, "--clicks") ?? 1,
+                button: flagValue(args, "--button") ?? "left",
+                holdMs: intFlag(args, "--hold-ms") ?? (cmd == "long-press" ? 600 : 40),
+                waitAfterMs: intFlag(args, "--wait-ms") ?? 0,
+                settle: hasFlag(args, "--settle"),
+                observe: parseObserveFlag(args)
+            )
+            let data = try await executor.call(method: "click", params: req)
+            printPrettyData(data)
+
+        case "fill":
+            let pos = positionalArgs(args)
+            let target = flagValue(args, "--target") ?? (pos.count >= 2 ? pos[0] : nil)
+            let text = flagValue(args, "--text") ?? (pos.count >= 2 ? pos[1] : pos.first)
+            guard let text = text else {
+                throw MirrorUseError.invalidArgument("Usage: mirror-use fill --target <@ref|text=...> --text <text> [--clear] [--enter]")
+            }
+            let req = FillRequest(
+                target: target,
+                occurrence: intFlag(args, "--occurrence") ?? 0,
+                x: doubleFlag(args, "--x"),
+                y: doubleFlag(args, "--y"),
+                normalized: hasFlag(args, "--normalized"),
+                text: text,
+                clearFirst: hasFlag(args, "--clear"),
+                pressEnter: hasFlag(args, "--enter"),
+                focusDelayMs: intFlag(args, "--focus-delay-ms") ?? 220,
+                charDelayMs: intFlag(args, "--char-delay-ms") ?? 16,
+                waitAfterMs: intFlag(args, "--wait-ms") ?? 0,
+                settle: hasFlag(args, "--settle"),
+                observe: parseObserveFlag(args)
+            )
+            let data = try await executor.call(method: "fill", params: req)
+            printPrettyData(data)
+
+        case "type":
+            let pos = positionalArgs(args)
+            guard let text = flagValue(args, "--text") ?? pos.first else {
+                throw MirrorUseError.invalidArgument("Usage: mirror-use type <text> [--clear] [--enter]")
+            }
+            let req = TypeRequest(
+                text: text,
+                pressEnter: hasFlag(args, "--enter"),
+                clearFirst: hasFlag(args, "--clear"),
+                charDelayMs: intFlag(args, "--char-delay-ms") ?? 16,
+                waitAfterMs: intFlag(args, "--wait-ms") ?? 0,
+                settle: hasFlag(args, "--settle"),
+                observe: parseObserveFlag(args)
+            )
+            let data = try await executor.call(method: "type", params: req)
+            printPrettyData(data)
+
+        case "key":
+            let pos = positionalArgs(args)
+            guard let key = pos.first else {
+                throw MirrorUseError.invalidArgument("Usage: mirror-use key <home|app_switcher|spotlight|return|delete|cmd+a> [--repeat N]")
+            }
+            let req = KeyRequest(
+                key: key,
+                repeatCount: intFlag(args, "--repeat") ?? 1,
+                waitAfterMs: intFlag(args, "--wait-ms") ?? 0,
+                settle: hasFlag(args, "--settle"),
+                observe: parseObserveFlag(args)
+            )
+            let data = try await executor.call(method: "key", params: req)
+            printPrettyData(data)
+
+        case "scroll":
+            let pos = positionalArgs(args)
+            let dir = flagValue(args, "--dir") ?? pos.first
+            let delta = intFlag(args, "--delta") ?? 45
+            let req = ScrollRequest(
+                x: doubleFlag(args, "--x"),
+                y: doubleFlag(args, "--y"),
+                normalized: hasFlag(args, "--normalized"),
+                direction: dir,
+                deltaX: intFlag(args, "--dx") ?? 0,
+                deltaY: intFlag(args, "--dy") ?? -abs(delta),
+                steps: intFlag(args, "--steps") ?? 8,
+                stepDelayMs: intFlag(args, "--step-delay-ms") ?? 14,
+                usePhase: hasFlag(args, "--phase"),
+                allowFocusFallback: !hasFlag(args, "--no-focus-fallback"),
+                waitAfterMs: intFlag(args, "--wait-ms") ?? 0,
+                settle: hasFlag(args, "--settle"),
+                observe: parseObserveFlag(args)
+            )
+            let data = try await executor.call(method: "scroll", params: req)
+            printPrettyData(data)
+
+        case "swipe":
+            let pos = positionalArgs(args)
+            guard pos.count >= 4,
+                  let x1 = Double(pos[0]), let y1 = Double(pos[1]),
+                  let x2 = Double(pos[2]), let y2 = Double(pos[3]) else {
+                throw MirrorUseError.invalidArgument("Usage: mirror-use swipe <x1> <y1> <x2> <y2> [--duration-ms 320] [--steps 20]")
+            }
+            let req = SwipeRequest(
+                x1: x1, y1: y1, x2: x2, y2: y2,
+                normalized: hasFlag(args, "--normalized"),
+                durationMs: intFlag(args, "--duration-ms") ?? 320,
+                steps: intFlag(args, "--steps") ?? 20,
+                waitAfterMs: intFlag(args, "--wait-ms") ?? 0,
+                settle: hasFlag(args, "--settle"),
+                observe: parseObserveFlag(args)
+            )
+            let data = try await executor.call(method: "swipe", params: req)
+            printPrettyData(data)
+
+        case "click-text":
+            let pos = positionalArgs(args)
+            guard let query = pos.first else {
+                throw MirrorUseError.invalidArgument("Usage: mirror-use click-text <query> [--exact] [--occurrence N]")
+            }
+            let req = ClickTextRequest(
+                query: query,
+                exact: hasFlag(args, "--exact"),
+                occurrence: intFlag(args, "--occurrence") ?? 0,
+                clicks: intFlag(args, "--clicks") ?? 1,
+                holdMs: intFlag(args, "--hold-ms") ?? 40,
+                waitAfterMs: intFlag(args, "--wait-ms") ?? 0,
+                settle: hasFlag(args, "--settle"),
+                observe: parseObserveFlag(args)
+            )
+            let data = try await executor.call(method: "click_text", params: req)
+            printPrettyData(data)
+
+        case "wait-text":
+            let pos = positionalArgs(args)
+            guard let query = pos.first else {
+                throw MirrorUseError.invalidArgument("Usage: mirror-use wait-text <query> [--disappear] [--timeout-ms 10000]")
+            }
+            let req = WaitTextRequest(
+                query: query,
+                disappear: hasFlag(args, "--disappear"),
+                timeoutMs: intFlag(args, "--timeout-ms") ?? 10_000,
+                pollIntervalMs: intFlag(args, "--poll-ms") ?? 350,
+                observe: parseObserveFlag(args, default: .snapshot)
+            )
+            let data = try await executor.call(method: "wait_text", params: req)
+            printPrettyData(data)
+
+        case "wait-change":
+            let req = WaitChangeRequest(
+                timeoutMs: intFlag(args, "--timeout-ms") ?? 4_000,
+                stableMs: intFlag(args, "--stable-ms") ?? 250,
+                changeThreshold: doubleFlag(args, "--threshold") ?? 0.012,
+                observe: parseObserveFlag(args, default: .snapshot)
+            )
+            let data = try await executor.call(method: "wait_change", params: req)
+            printPrettyData(data)
+
+        case "batch":
+            let jsonText: String
+            if let inline = flagValue(args, "--json") {
+                jsonText = inline
+            } else {
+                let stdinData = FileHandle.standardInput.readDataToEndOfFile()
+                guard let s = String(data: stdinData, encoding: .utf8), !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw MirrorUseError.invalidArgument("Usage: mirror-use batch --json '<BatchRequest JSON>' (or pipe JSON via stdin)")
+                }
+                jsonText = s
+            }
+            let req = try decoder.decode(BatchRequest.self, from: Data(jsonText.utf8))
+            let data = try await executor.call(method: "batch", params: req)
+            printPrettyData(data)
+
+        case "pack":
+            let sub = args.first ?? "list"
+            let subArgs = Array(args.dropFirst())
+            switch sub {
+            case "list":
+                let req = PackListRequest(matchCurrentScreen: hasFlag(subArgs, "--match"))
+                let data = try await executor.call(method: "pack_list", params: req)
+                printPrettyData(data)
+            case "get":
+                guard let id = positionalArgs(subArgs).first else {
+                    throw MirrorUseError.invalidArgument("Usage: mirror-use pack get <pack-id>")
+                }
+                let data = try await executor.call(method: "pack_get", params: PackGetRequest(id: id))
+                printPrettyData(data)
+            case "run":
+                let pos = positionalArgs(subArgs)
+                guard pos.count >= 2 else {
+                    throw MirrorUseError.invalidArgument("Usage: mirror-use pack run <pack-id> <recipe-id> [--param key=val ...]")
+                }
+                var params: [String: String] = [:]
+                var idx = 0
+                while idx < subArgs.count {
+                    if subArgs[idx] == "--param", idx + 1 < subArgs.count {
+                        let kv = subArgs[idx + 1]
+                        if let eq = kv.firstIndex(of: "=") {
+                            params[String(kv[..<eq])] = String(kv[kv.index(after: eq)...])
+                        }
+                        idx += 2
+                    } else {
+                        idx += 1
+                    }
+                }
+                let req = PackRunRequest(
+                    packId: pos[0],
+                    recipeId: pos[1],
+                    params: params,
+                    settleAfter: !hasFlag(subArgs, "--no-settle"),
+                    observe: flagValue(subArgs, "--observe").flatMap { ObserveMode(rawValue: $0.lowercased()) }
+                )
+                let data = try await executor.call(method: "pack_run", params: req)
+                printPrettyData(data)
+            case "learn":
+                let pos = positionalArgs(subArgs)
+                guard pos.count >= 2 else {
+                    throw MirrorUseError.invalidArgument("Usage: mirror-use pack learn <pack-id> \"<tip>\" [--hint <keyword>]")
+                }
+                let hint = flagValue(subArgs, "--hint")
+                let req = PackSaveRequest(
+                    id: pos[0],
+                    addAppHints: hint.map { [$0] },
+                    addTips: [pos[1]]
+                )
+                let data = try await executor.call(method: "pack_save", params: req)
+                printPrettyData(data)
+            case "save":
+                let jsonText: String
+                if let inline = flagValue(subArgs, "--json") {
+                    jsonText = inline
+                } else if let filePath = flagValue(subArgs, "--file") {
+                    jsonText = try String(contentsOfFile: (filePath as NSString).expandingTildeInPath, encoding: .utf8)
+                } else {
+                    let stdinData = FileHandle.standardInput.readDataToEndOfFile()
+                    jsonText = String(data: stdinData, encoding: .utf8) ?? ""
+                }
+                let req = try decoder.decode(PackSaveRequest.self, from: Data(jsonText.utf8))
+                let data = try await executor.call(method: "pack_save", params: req)
+                printPrettyData(data)
+            default:
+                throw MirrorUseError.invalidArgument("Usage: mirror-use pack <list|get|run|learn|save>")
+            }
+
+        default:
+            throw MirrorUseError.invalidArgument("Unknown command '\(cmd)'. Run 'mirror-use --help'.")
+        }
+    }
+
+    // MARK: - Helpers
+
+    private static let valueFlags: Set<String> = [
+        "--out", "-o", "--scale", "--format", "--quality", "--crop", "--grid-step",
+        "--query", "--target", "--occurrence", "--clicks", "--button", "--hold-ms",
+        "--wait-ms", "--observe", "--text", "--x", "--y", "--focus-delay-ms",
+        "--char-delay-ms", "--repeat", "--dir", "--delta", "--dx", "--dy",
+        "--steps", "--step-delay-ms", "--duration-ms", "--timeout-ms", "--poll-ms",
+        "--stable-ms", "--threshold", "--json", "--with-screenshot", "--param", "--hint", "--file",
+    ]
+
+    private static func hasFlag(_ args: [String], _ flag: String) -> Bool {
+        args.contains(flag)
+    }
+
+    private static func flagValue(_ args: [String], _ flag: String) -> String? {
+        guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
+        let next = args[idx + 1]
+        if next.hasPrefix("--") && flag == "--with-screenshot" { return nil }
+        return next
+    }
+
+    private static func intFlag(_ args: [String], _ flag: String) -> Int? {
+        flagValue(args, flag).flatMap(Int.init)
+    }
+
+    private static func doubleFlag(_ args: [String], _ flag: String) -> Double? {
+        flagValue(args, flag).flatMap(Double.init)
+    }
+
+    private static func positionalArgs(_ args: [String]) -> [String] {
+        var out: [String] = []
+        var i = 0
+        while i < args.count {
+            let a = args[i]
+            if valueFlags.contains(a) {
+                i += 2
+            } else if a.hasPrefix("--") {
+                i += 1
+            } else {
+                out.append(a)
+                i += 1
+            }
+        }
+        return out
+    }
+
+    private static func parseDoubleCSV(_ s: String) -> [Double]? {
+        let vals = s.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        return vals.count == 4 ? vals : nil
+    }
+
+    private static func parseObserveFlag(_ args: [String], default def: ObserveMode = .none) -> ObserveMode {
+        guard let raw = flagValue(args, "--observe")?.lowercased(),
+              let mode = ObserveMode(rawValue: raw) else { return def }
+        return mode
+    }
+
+    private static func printPrettyData(_ data: Data) {
+        if let obj = try? JSONSerialization.jsonObject(with: data),
+           let pretty = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+           let str = String(data: pretty, encoding: .utf8) {
+            print(str)
+        } else if let str = String(data: data, encoding: .utf8) {
+            print(str)
+        }
+    }
+
+    private static func printUsage() {
+        print("""
+        iphone-mirror-use v\(MirrorUseVersion.current) — Non-intrusive background macOS iPhone Mirroring for AI agents
+
+        Usage:
+          mirror-use mcp [--direct]                     Start stdio MCP server (Antigravity / Claude Code / Claude Desktop)
+          mirror-use skill                              Print compact agent usage guide (ego-lite style)
+          mirror-use doctor                             Check MirrorUse.app daemon, permissions, and iPhone Mirroring state
+          mirror-use status                             JSON window info, permissions, and screen state
+          mirror-use snapshot [--with-screenshot path]  Fast text-first @1..@N snapshot (optional Set-of-Mark image)
+          mirror-use screenshot --out path [options]    Silent background screenshot (--crop, --grid, --annotate, --scale)
+          mirror-use click <@ref|text=...|x y>          Background tap / double-tap / long-press (zero cursor/focus steal)
+          mirror-use fill --target @ref --text "..."    Atomic click + clear + Unicode type + Enter + observe
+          mirror-use type "<text>" [--enter] [--clear]  Background Unicode typing (ASCII, Chinese, emoji; zero clipboard)
+          mirror-use key <home|app_switcher|spotlight|return|delete|cmd+a>
+          mirror-use scroll <up|down|left|right> [--steps 6] [--delta 40]
+          mirror-use swipe <x1> <y1> <x2> <y2> [--duration-ms 320]
+          mirror-use ocr [--query "..."]                Apple Vision OCR with logical bounding boxes
+          mirror-use wait-text "<query>"                Adaptive wait for text to appear or disappear
+          mirror-use wait-change                        Adaptive wait for UI transition to finish settling
+          mirror-use batch --json '<JSON>'              Execute multi-step sequence in one round-trip
+          mirror-use pack list [--match]                List installed Experience Packs (auto-match current screen)
+          mirror-use pack get <id>                      Inspect a pack's tips, danger zones, and recipes
+          mirror-use pack run <id> <recipe> [--param k=v]  Run a parameterized recipe from a pack
+          mirror-use pack learn <id> "<tip>"            Save a newly discovered tip into a user pack
+          mirror-use daemon-start | daemon-stop         Manage persistent MirrorUse.app background daemon
+
+        Global options:
+          --direct            Run in-process instead of via MirrorUse.app Unix-socket daemon
+          --socket <path>     Custom Unix socket path (default /tmp/iphone-mirror-use-<uid>.sock)
+        """)
+    }
+}
