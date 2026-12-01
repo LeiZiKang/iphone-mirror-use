@@ -93,9 +93,11 @@ public enum SocketTransport {
     ) throws -> DaemonResponse {
         do {
             return try sendOnce(request, socketPath: socketPath, timeoutSec: 45)
-        } catch {
+        } catch MirrorUseError.daemonUnreachable(let detail) {
+            // Only retry when the request never reached the daemon. After a send (e.g. a read
+            // timeout while a slow action runs) a retry could perform the action twice.
             guard autoStart, FileManager.default.fileExists(atPath: defaultAppBundlePath) else {
-                throw error
+                throw MirrorUseError.daemonUnreachable(detail)
             }
             try launchDaemonBundle(socketPath: socketPath)
             return try sendOnce(request, socketPath: socketPath, timeoutSec: 45)
@@ -165,7 +167,7 @@ public enum SocketTransport {
             }
         }
         guard res == 0 else {
-            throw MirrorUseError.transportError("Cannot connect to daemon at \(socketPath): \(String(cString: strerror(errno)))")
+            throw MirrorUseError.daemonUnreachable("Cannot connect to daemon at \(socketPath): \(String(cString: strerror(errno)))")
         }
 
         let reqData = try JSONEncoder().encode(request)
@@ -175,6 +177,23 @@ public enum SocketTransport {
     }
 
     // MARK: - Server (Daemon Loop)
+
+    private static let inFlightLock = NSLock()
+    nonisolated(unsafe) private static var inFlight = 0
+
+    private static func requestStarted() {
+        inFlightLock.lock(); inFlight += 1; inFlightLock.unlock()
+    }
+
+    private static func requestFinished() {
+        inFlightLock.lock(); inFlight -= 1; inFlightLock.unlock()
+    }
+
+    /// Requests the daemon is serving right now (0 = safe to restart into a newer build).
+    public static var activeRequests: Int {
+        inFlightLock.lock(); defer { inFlightLock.unlock() }
+        return inFlight
+    }
 
     public static func runServer(socketPath: String = defaultSocketPath, engine: MirrorEngine) throws -> Never {
         signal(SIGPIPE, SIG_IGN)
@@ -218,6 +237,8 @@ public enum SocketTransport {
         }
 
         fputs("[mirror-use daemon] listening on \(socketPath) (pid=\(getpid()))\n", stderr)
+        // Don't leak the listening socket into a re-exec'd newer build of the daemon.
+        _ = fcntl(listenFD, F_SETFD, FD_CLOEXEC)
 
         while true {
             let clientFD = Darwin.accept(listenFD, nil, nil)
@@ -227,8 +248,13 @@ public enum SocketTransport {
                 continue
             }
 
+            _ = fcntl(clientFD, F_SETFD, FD_CLOEXEC)
+            requestStarted()
             Task {
-                defer { Darwin.close(clientFD) }
+                defer {
+                    Darwin.close(clientFD)
+                    requestFinished()
+                }
                 do {
                     let frame = try readFrame(fd: clientFD)
                     let req = try JSONDecoder().decode(DaemonRequest.self, from: frame)

@@ -12,21 +12,36 @@ public struct RawCapture: @unchecked Sendable {
 
 /// Caches `SCContentFilter` instances per `windowID` so switching between iPhone Mirroring
 /// and registered Mac / iOS-on-Mac apps keeps all captures warm (~25-60ms).
+///
+/// On-screen windows are captured with a display filter that includes ONLY the target window, cropped to
+/// its own frame. `desktopIndependentWindow` also renders the window's child windows (iOS's floating
+/// candidate chip, popovers, menus) and scales the whole union into the output size, which shrinks the
+/// app into a corner and breaks every OCR coordinate. Windows that aren't on screen fall back to it.
 private actor WindowFilterCache {
     static let shared = WindowFilterCache()
 
-    private struct Entry {
+    struct Choice {
         let filter: SCContentFilter
+        /// Frame of the display the filter covers (global points), or nil for a window-only filter.
+        let displayFrame: CGRect?
+    }
+
+    private struct Entry {
+        let choice: Choice
         let cachedAt: Date
     }
 
     private var entries: [UInt32: Entry] = [:]
 
-    func filter(for window: MirrorWindowInfo, forceRefresh: Bool = false) async throws -> SCContentFilter {
-        if !forceRefresh, let entry = entries[window.windowID], Date().timeIntervalSince(entry.cachedAt) < 15.0 {
-            return entry.filter
+    func filter(for window: MirrorWindowInfo, forceRefresh: Bool = false) async throws -> Choice {
+        let winRect = CGRect(x: window.frame.x, y: window.frame.y, width: window.frame.width, height: window.frame.height)
+        if !forceRefresh, let entry = entries[window.windowID], Date().timeIntervalSince(entry.cachedAt) < 15.0,
+           entry.choice.displayFrame.map({ $0.contains(winRect) }) ?? true {
+            return entry.choice
         }
 
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        defer { Timing.mark("  shareable-content", since: t0) }
         let content: SCShareableContent
         do {
             content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -43,9 +58,14 @@ private actor WindowFilterCache {
             throw MirrorUseError.windowNotFound
         }
 
-        let newFilter = SCContentFilter(desktopIndependentWindow: scWindow)
-        entries[window.windowID] = Entry(filter: newFilter, cachedAt: Date())
-        return newFilter
+        let choice: Choice
+        if scWindow.isOnScreen, let display = content.displays.first(where: { $0.frame.contains(scWindow.frame) }) {
+            choice = Choice(filter: SCContentFilter(display: display, including: [scWindow]), displayFrame: display.frame)
+        } else {
+            choice = Choice(filter: SCContentFilter(desktopIndependentWindow: scWindow), displayFrame: nil)
+        }
+        entries[window.windowID] = Entry(choice: choice, cachedAt: Date())
+        return choice
     }
 
     func invalidate(windowID: UInt32) {
@@ -75,16 +95,31 @@ public enum ScreenCapturer {
             config.captureResolution = .best
         }
 
+        // Display filters capture the display: crop to the window's current frame (it may have moved).
+        func configured(_ choice: WindowFilterCache.Choice) -> SCStreamConfiguration {
+            if let display = choice.displayFrame {
+                config.sourceRect = CGRect(
+                    x: window.frame.x - display.minX,
+                    y: window.frame.y - display.minY,
+                    width: window.frame.width,
+                    height: window.frame.height
+                )
+            } else {
+                config.sourceRect = .zero
+            }
+            return config
+        }
+
         // Try warm cached filter first; on failure refresh once in case window ID or Space changed.
         do {
-            let filter = try await WindowFilterCache.shared.filter(for: window, forceRefresh: false)
-            let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            let choice = try await WindowFilterCache.shared.filter(for: window, forceRefresh: false)
+            let cgImage = try await SCScreenshotManager.captureImage(contentFilter: choice.filter, configuration: configured(choice))
             return RawCapture(image: cgImage, window: window)
         } catch {
             await WindowFilterCache.shared.invalidate(windowID: window.windowID)
             do {
-                let freshFilter = try await WindowFilterCache.shared.filter(for: window, forceRefresh: true)
-                let cgImage = try await SCScreenshotManager.captureImage(contentFilter: freshFilter, configuration: config)
+                let fresh = try await WindowFilterCache.shared.filter(for: window, forceRefresh: true)
+                let cgImage = try await SCScreenshotManager.captureImage(contentFilter: fresh.filter, configuration: configured(fresh))
                 return RawCapture(image: cgImage, window: window)
             } catch {
                 throw MirrorUseError.captureFailed("SCScreenshotManager failed: \(error.localizedDescription)")
@@ -108,6 +143,7 @@ public enum ScreenCapturer {
         annotationNodes: [SnapshotNode]? = nil
     ) async throws -> ScreenshotResult {
         let t0 = DispatchTime.now().uptimeNanoseconds
+        let startedAt = ProcessInfo.processInfo.systemUptime
         let frontBefore = WindowLocator.frontmostBundleID()
         let cursorBefore = WindowLocator.currentCursorLocation()
 
@@ -203,8 +239,8 @@ public enum ScreenCapturer {
 
         let frontAfter = WindowLocator.frontmostBundleID()
         let cursorAfter = WindowLocator.currentCursorLocation()
-        let focusStolen = (frontBefore != frontAfter)
-        let cursorMoved = Self.didCursorMove(before: cursorBefore, after: cursorAfter)
+        let focusStolen = frontBefore != frontAfter && !humanFocusActivity(since: startedAt)
+        let cursorMoved = Self.didCursorMove(before: cursorBefore, after: cursorAfter, startedAt: startedAt)
         let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000)
 
         return ScreenshotResult(
@@ -422,8 +458,33 @@ public enum ScreenCapturer {
         return ctx.makeImage() ?? image
     }
 
-    internal static func didCursorMove(before: CGPoint?, after: CGPoint?) -> Bool {
-        guard let b = before, let a = after else { return false }
-        return hypot(a.x - b.x, a.y - b.y) > 2.0
+    /// True when the cursor moved and the person did not move the mouse themselves meanwhile.
+    /// Synthetic events posted to an app's pid never reach the HID state, so recent HID mouse
+    /// movement means a human moved it (the person keeps working while the agent acts).
+    internal static func didCursorMove(before: CGPoint?, after: CGPoint?, startedAt: TimeInterval? = nil) -> Bool {
+        guard let b = before, let a = after, hypot(a.x - b.x, a.y - b.y) > 2.0 else { return false }
+        if let start = startedAt, humanMouseActivity(since: start) { return false }
+        return true
+    }
+
+    /// HID "seconds since last event" only refreshes about every 0.5 s while a mouse keeps moving
+    /// (observed cycling 0.5 -> 1.0 s), so allow a full cycle.
+    private static let hidCoalescing: TimeInterval = 1.1
+
+    /// Whether real (HID) mouse movement or clicks happened since `start` (`ProcessInfo.systemUptime`).
+    internal static func humanMouseActivity(since start: TimeInterval) -> Bool {
+        let elapsed = ProcessInfo.processInfo.systemUptime - start + hidCoalescing
+        let types: [CGEventType] = [
+            .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+            .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .tabletPointer,
+        ]
+        return types.contains { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) < elapsed }
+    }
+
+    /// Whether the person clicked or typed since `start`, which can legitimately change the frontmost app.
+    internal static func humanFocusActivity(since start: TimeInterval) -> Bool {
+        let elapsed = ProcessInfo.processInfo.systemUptime - start + hidCoalescing
+        let types: [CGEventType] = [.leftMouseDown, .rightMouseDown, .keyDown]
+        return types.contains { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) < elapsed }
     }
 }

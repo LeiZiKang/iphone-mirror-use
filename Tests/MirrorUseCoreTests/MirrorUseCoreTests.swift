@@ -157,4 +157,47 @@ final class MirrorUseCoreTests: XCTestCase {
         XCTAssertTrue(try AppRegistry.remove(id: "boss"))
         XCTAssertThrowsError(try AppRegistry.resolve("boss"))
     }
+
+    /// Regression: NSEvent-synthesized keys crashed BOSS直聘 (uncaught exception in UIKit's Mac key bridge).
+    /// The low-level key path must refuse every target except iPhone Mirroring, before posting anything.
+    func testSyntheticKeysRefusedForIOSOnMacApps() {
+        let boss = MirrorWindowInfo(
+            appId: "boss", appName: "BOSS直聘", bundleId: "com.hpbr.bosszhipin",
+            pid: 0, windowID: 0, title: "BOSS直聘",
+            frame: RectDTO(x: 0, y: 0, width: 642, height: 951),
+            backingScale: 2, isOnScreen: true, isFrontmost: false
+        )
+        XCTAssertThrowsError(try BackgroundInput.typeText(window: boss, request: TypeRequest(text: "iOS 开发"))) { error in
+            XCTAssertTrue(error.localizedDescription.contains("Refusing to send synthetic key events"))
+        }
+    }
+
+    func testTextSelectorPrefersExactThenControls() throws {
+        let win = MirrorWindowInfo(
+            appId: "maimai-test-\(UUID().uuidString)", appName: "脉脉", bundleId: "com.taou.NeiTui",
+            pid: 0, windowID: 0, title: "脉脉", frame: RectDTO(x: 0, y: 0, width: 642, height: 951),
+            backingScale: 2, isOnScreen: true, isFrontmost: false
+        )
+        func item(_ text: String, _ y: Double, role: String? = nil) -> OCRItem {
+            OCRItem(text: text, confidence: 1, box: RectDTO(x: 10, y: y, width: 40, height: 14),
+                    center: PointDTO(x: 30, y: y + 7), role: role)
+        }
+        let ocr = OCRResult(windowWidth: 642, windowHeight: 951, screenState: .ready, stateHint: nil, items: [
+            item("人脉圈", 60), item("人脉需求 319281", 170), item("人脉专场", 600, role: "button"), item("人脉", 920),
+        ])
+        var store = SnapshotStore(appId: win.appId, loadPersisted: false)
+        _ = store.build(from: ocr, window: win, elapsedMs: 0, persistToDisk: false)
+
+        XCTAssertEqual(try store.resolve(target: "text=人脉").text, "人脉")          // exact beats the header
+        XCTAssertEqual(try store.resolve(target: "text=人脉", occurrence: 1).text, "人脉专场") // then controls
+        XCTAssertEqual(try store.resolve(target: "text=人脉", occurrence: 2).text, "人脉圈")
+        XCTAssertThrowsError(try store.resolve(target: "text=人脉", occurrence: 9)) // never silently clamps
+    }
+
+    func testIPhoneTypingUnitsKeepCJKRunsTogether() {
+        XCTAssertEqual(BackgroundInput.typingUnits("iOS 开发 上海"), ["i", "O", "S", " ", "开发", " ", "上海"])
+        XCTAssertEqual(BackgroundInput.typingUnits("前程无忧😀"), ["前程无忧😀"])
+        let long = String(repeating: "职", count: 20)
+        XCTAssertEqual(BackgroundInput.typingUnits(long).map(\.count), [16, 4])
+    }
 }

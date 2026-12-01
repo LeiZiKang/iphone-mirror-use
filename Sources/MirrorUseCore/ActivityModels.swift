@@ -10,6 +10,10 @@ public struct ActivityEvent: Codable, Sendable {
     public let clickPoint: PointDTO?
     public let phase: String // "start" | "finish"
     public let elapsedMs: Int?
+    /// CoreGraphics window number of the target, so the HUD can stack itself just above it and follow it.
+    public let windowID: UInt32?
+    /// Approximate corner radius of the target window in points, so the glow hugs its real outline.
+    public let cornerRadius: Double?
 
     public init(
         timestamp: String = ISO8601DateFormatter().string(from: Date()),
@@ -20,7 +24,9 @@ public struct ActivityEvent: Codable, Sendable {
         windowFrame: RectDTO? = nil,
         clickPoint: PointDTO? = nil,
         phase: String,
-        elapsedMs: Int? = nil
+        elapsedMs: Int? = nil,
+        windowID: UInt32? = nil,
+        cornerRadius: Double? = nil
     ) {
         self.timestamp = timestamp
         self.appId = appId
@@ -31,6 +37,8 @@ public struct ActivityEvent: Codable, Sendable {
         self.clickPoint = clickPoint
         self.phase = phase
         self.elapsedMs = elapsedMs
+        self.windowID = windowID
+        self.cornerRadius = cornerRadius
     }
 }
 

@@ -15,6 +15,8 @@ public struct SnapshotNode: Codable, Equatable, Sendable {
     public let confidence: Double
     public let box: RectDTO
     public let center: PointDTO
+    /// Control kind from Accessibility ("button", "tab", "input", ...) when known.
+    public let role: String?
 
     public init(
         ref: String,
@@ -23,7 +25,8 @@ public struct SnapshotNode: Codable, Equatable, Sendable {
         zone: SnapshotZone,
         confidence: Double,
         box: RectDTO,
-        center: PointDTO
+        center: PointDTO,
+        role: String? = nil
     ) {
         self.ref = ref
         self.index = index
@@ -32,6 +35,7 @@ public struct SnapshotNode: Codable, Equatable, Sendable {
         self.confidence = confidence
         self.box = box
         self.center = center
+        self.role = role
     }
 }
 
@@ -201,7 +205,8 @@ public struct SnapshotStore: Sendable {
                 zone: zone,
                 confidence: item.confidence,
                 box: item.box,
-                center: item.center
+                center: item.center,
+                role: item.role
             ))
         }
         self.nodes = built
@@ -272,17 +277,28 @@ public struct SnapshotStore: Sendable {
             query = String(query.dropFirst().dropLast())
         }
 
-        let matches = nodes.filter { node in
-            if exact {
-                return node.text.caseInsensitiveCompare(query) == .orderedSame
-            }
-            return node.text.localizedCaseInsensitiveContains(query)
+        let isExact: (SnapshotNode) -> Bool = { $0.text.caseInsensitiveCompare(query) == .orderedSame }
+        let matches: [SnapshotNode]
+        if exact {
+            matches = nodes.filter(isExact)
+        } else {
+            // Rank: exact text, then tappable controls, then other substring hits (reading order within
+            // each tier). Otherwise "人脉" would hit the header "人脉圈" before the "人脉" tab.
+            let hits = nodes.filter { $0.text.localizedCaseInsensitiveContains(query) }
+            let exactHits = hits.filter(isExact)
+            let controlHits = hits.filter { !isExact($0) && $0.role != nil }
+            let otherHits = hits.filter { !isExact($0) && $0.role == nil }
+            matches = exactHits + controlHits + otherHits
         }
         guard !matches.isEmpty else {
             throw MirrorUseError.textNotFound(query)
         }
-        let clamped = max(0, min(occurrence, matches.count - 1))
-        return matches[clamped]
+        guard occurrence >= 0, occurrence < matches.count else {
+            throw MirrorUseError.textNotFound(
+                "\(query) (occurrence \(occurrence) requested, only \(matches.count) match\(matches.count == 1 ? "" : "es") on screen)"
+            )
+        }
+        return matches[occurrence]
     }
 
     public static func formatSnapshot(
@@ -317,7 +333,8 @@ public struct SnapshotStore: Sendable {
                 let bh = Int(round(n.box.height))
                 let safeText = n.text.replacingOccurrences(of: "\n", with: " ")
                 let padRef = n.ref.padding(toLength: 4, withPad: " ", startingAt: 0)
-                lines.append("\(padRef) \"\(safeText)\" @(\(cx),\(cy)) [\(bw)x\(bh)]")
+                let roleTag = n.role.map { " <\($0)>" } ?? ""
+                lines.append("\(padRef) \"\(safeText)\" @(\(cx),\(cy)) [\(bw)x\(bh)]\(roleTag)")
             }
         }
         if nodes.isEmpty {

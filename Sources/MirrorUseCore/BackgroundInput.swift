@@ -102,6 +102,7 @@ public enum BackgroundInput {
         let frontBefore = WindowLocator.frontmostAppName()
         let bundleBefore = WindowLocator.frontmostBundleID()
         let cursorBefore = WindowLocator.currentCursorLocation()
+        let startedAt = ProcessInfo.processInfo.systemUptime
 
         try body()
 
@@ -113,8 +114,8 @@ public enum BackgroundInput {
             ok: true,
             action: action,
             detail: detail,
-            focusStolen: bundleBefore != bundleAfter,
-            cursorMoved: ScreenCapturer.didCursorMove(before: cursorBefore, after: cursorAfter),
+            focusStolen: bundleBefore != bundleAfter && !ScreenCapturer.humanFocusActivity(since: startedAt),
+            cursorMoved: ScreenCapturer.didCursorMove(before: cursorBefore, after: cursorAfter, startedAt: startedAt),
             frontmostAppBefore: frontBefore,
             frontmostAppAfter: frontAfter,
             deliveryMethod: deliveryMethod
@@ -346,8 +347,12 @@ public enum BackgroundInput {
         var dx = request.deltaX
         var dy = request.deltaY
         if let dir = request.direction?.lowercased() {
-            let magY = abs(dy) > 0 ? abs(dy) : 45
-            let magX = abs(dx) > 0 ? abs(dx) : 45
+            // iPhone Mirroring turns each wheel pixel into only ~0.1 pt of scrolling, so the generic 45 px
+            // default moved ~40 pt per call. Each iPhone scroll briefly takes over the screen, so make one
+            // call count: 8 steps x 500 px ≈ half a screen.
+            let floor = target.kind == .iphoneMirroring ? 500 : 45
+            let magY = max(abs(dy), floor)
+            let magX = max(abs(dx), floor)
             switch dir {
             case "down":
                 dy = -magY; dx = 0
@@ -501,7 +506,40 @@ public enum BackgroundInput {
 
     // MARK: - Background Unicode Typing (100% Background, Zero Clipboard Touch)
 
+    /// NSEvent-synthesized key events are only safe for iPhone Mirroring. iOS apps on the Mac crash on
+    /// them (uncaught exception in UIKit's Mac key bridge); they must use `typeTextViaAccessibility`.
+    private static func requireIPhoneMirroringForSyntheticKeys(_ window: MirrorWindowInfo) throws {
+        guard window.bundleId == MirrorUseVersion.bundleIdentifier else {
+            throw MirrorUseError.inputFailed(
+                "Refusing to send synthetic key events to \(window.appName): they can crash iOS-on-Mac apps. Use the Accessibility text path."
+            )
+        }
+    }
+
+    /// Splits text into key events for iPhone Mirroring. ASCII goes one key per character. Runs of other
+    /// characters (Chinese, emoji, ...) go as one event of up to 16 UTF-16 units: iOS treats each such
+    /// event as replaceable input, so sending "前程无忧" one character at a time leaves only "忧".
+    static func typingUnits(_ text: String) -> [String] {
+        var units: [String] = []
+        var run = ""
+        func flush() {
+            if !run.isEmpty { units.append(run); run = "" }
+        }
+        for ch in text {
+            if ch.isASCII {
+                flush()
+                units.append(String(ch))
+            } else {
+                if run.utf16.count + String(ch).utf16.count > 16 { flush() }
+                run.append(ch)
+            }
+        }
+        flush()
+        return units
+    }
+
     public static func typeText(window: MirrorWindowInfo, request: TypeRequest) throws -> ActionReceipt {
+        try requireIPhoneMirroringForSyntheticKeys(window)
         let charDelayUs = UInt32(max(4, min(request.charDelayMs, 250))) * 1000
         let winID = Int(window.windowID)
 
@@ -512,25 +550,29 @@ public enum BackgroundInput {
         ) {
             ensureBackgroundActivated(window: window)
             if request.clearFirst {
-                _ = pressMenuItem(pid: window.pid, menuName: "Edit", itemName: "Select All")
-                usleep(45_000)
-                try sendNSEventKey(window: window, keyCode: 51, characters: "\u{7f}", modifiers: [])
-                usleep(45_000)
+                // Neither the Edit menu's Select All nor Cmd+A reaches iOS text fields (with a Chinese
+                // keyboard on the phone, Cmd+A even starts pinyin input). Cmd+Delete deletes to the start
+                // of the line on iOS hardware keyboards; repeat it for multi-line fields.
+                for _ in 0..<3 {
+                    try sendNSEventKey(window: window, keyCode: 51, characters: "\u{7f}", modifiers: [.command])
+                    usleep(40_000)
+                }
             }
 
-            for ch in request.text {
-                if ch == "\n" {
+            for unit in typingUnits(request.text) {
+                let ch: Character = unit.count == 1 ? unit.first! : "x"
+                if unit.count == 1 && ch == "\n" {
                     try sendNSEventKey(window: window, keyCode: 36, characters: "\r", modifiers: [])
                     usleep(charDelayUs)
                     continue
                 }
-                if ch == "\t" {
+                if unit.count == 1 && ch == "\t" {
                     try sendNSEventKey(window: window, keyCode: 48, characters: "\t", modifiers: [])
                     usleep(charDelayUs)
                     continue
                 }
 
-                let str = String(ch)
+                let str = unit
                 let utf16 = Array(str.utf16)
                 let ts = ProcessInfo.processInfo.systemUptime
 
@@ -655,7 +697,99 @@ public enum BackgroundInput {
         return false
     }
 
-    public static func pressKey(window: MirrorWindowInfo, request: KeyRequest) throws -> ActionReceipt {
+    /// Typing for iOS-on-Mac and Mac apps. Never uses NSEvent-synthesized keys (they can crash UIKit apps):
+    /// 1. writes the field's value through Accessibility and reads it back (UIKit / AppKit fields);
+    /// 2. if the app ignores that (Flutter's hidden text proxy does), types with hardware-style key events;
+    /// then submits with a hardware-style Return.
+    public static func typeTextViaAccessibility(
+        window: MirrorWindowInfo,
+        element: AXUIElement?,
+        request: TypeRequest
+    ) throws -> ActionReceipt {
+        var text = request.text
+        var pressEnter = request.pressEnter
+        if text.hasSuffix("\n") {
+            text.removeLast()
+            pressEnter = true
+        }
+        let field = element ?? AccessibilityText.focusedElement(pid: window.pid)
+        guard let field else {
+            throw MirrorUseError.inputFailed(
+                "No focused text field found in \(window.appName). Use fill with a target (@ref, text=..., or x/y) on the input box."
+            )
+        }
+        var method = "AXValue"
+        let receipt = try withGuard(
+            action: "type",
+            detail: "len=\(text.count) clearFirst=\(request.clearFirst) pressEnter=\(pressEnter)",
+            deliveryMethod: "AXValue|hardwareKeys"
+        ) {
+            do {
+                try AccessibilityText.write(text, to: field, replace: request.clearFirst)
+            } catch {
+                method = "hardwareKeys"
+                if request.clearFirst {
+                    AccessibilityText.selectAll(in: field)
+                    postHardwareKey(pid: window.pid, keyCode: 51, flags: [])
+                }
+                typeWithHardwareKeys(pid: window.pid, text: text, charDelayMs: request.charDelayMs)
+                let now = AccessibilityText.value(of: field)
+                if !text.isEmpty && !now.contains(text) {
+                    throw MirrorUseError.inputFailed(
+                        "\(window.appName) did not accept the text (field shows \"\(now.prefix(40))\"). Tap the input box first."
+                    )
+                }
+            }
+            if pressEnter {
+                usleep(60_000)
+                postHardwareKey(pid: window.pid, keyCode: 36, flags: [])
+            }
+        }
+        return ActionReceipt(
+            ok: receipt.ok, action: receipt.action, detail: receipt.detail,
+            focusStolen: receipt.focusStolen, cursorMoved: receipt.cursorMoved,
+            frontmostAppBefore: receipt.frontmostAppBefore, frontmostAppAfter: receipt.frontmostAppAfter,
+            deliveryMethod: method + (pressEnter ? "+hardwareKey(Return)" : "")
+        )
+    }
+
+    /// Unicode typing with keyboard events built like a real keyboard's (valid keyboard type and layout
+    /// data). Safe for UIKit's Mac key bridge, unlike NSEvent-synthesized keys.
+    static func typeWithHardwareKeys(pid: pid_t, text: String, charDelayMs: Int) {
+        let source = CGEventSource(stateID: .hidSystemState)
+        let gapUs = UInt32(max(8, min(charDelayMs, 250))) * 1000
+        for ch in text {
+            if ch == "\n" { postHardwareKey(pid: pid, keyCode: 36, flags: []); continue }
+            if ch == "\t" { postHardwareKey(pid: pid, keyCode: 48, flags: []); continue }
+            let utf16 = Array(String(ch).utf16)
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { continue }
+            down.flags = []
+            up.flags = []
+            down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+            up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+            down.postToPid(pid)
+            usleep(12_000)
+            up.postToPid(pid)
+            usleep(gapUs)
+        }
+    }
+
+    /// Key event built like a real keyboard's (proper keyboard type and layout data), posted to the app.
+    /// UIKit's Mac bridge can throw on NSEvent-synthesized keys, so iOS-on-Mac apps get these instead.
+    static func postHardwareKey(pid: pid_t, keyCode: CGKeyCode, flags: CGEventFlags) {
+        let source = CGEventSource(stateID: .hidSystemState)
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else { return }
+        down.flags = flags
+        up.flags = flags
+        down.postToPid(pid)
+        usleep(25_000)
+        up.postToPid(pid)
+        usleep(20_000)
+    }
+
+    public static func pressKey(window: MirrorWindowInfo, request: KeyRequest, hardwareEvents: Bool = false) throws -> ActionReceipt {
         let norm = request.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let count = max(1, min(request.repeatCount, 100))
 
@@ -682,11 +816,23 @@ public enum BackgroundInput {
         return try withGuard(
             action: "key",
             detail: "key=\(request.key) keyCode=\(combo.keyCode) repeat=\(count)",
-            deliveryMethod: "NSEvent.keyEvent+postToPid"
+            deliveryMethod: hardwareEvents ? "hardwareKey+postToPid" : "NSEvent.keyEvent+postToPid"
         ) {
-            ensureBackgroundActivated(window: window)
+            if hardwareEvents {
+                // UIKit only routes keys to a field that is first responder; re-assert it via Accessibility.
+                if let field = AccessibilityText.focusedElement(pid: window.pid) {
+                    AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                    usleep(30_000)
+                }
+            } else {
+                ensureBackgroundActivated(window: window)
+            }
             for i in 0..<count {
-                try sendNSEventKey(window: window, keyCode: combo.keyCode, characters: chars, modifiers: mods)
+                if hardwareEvents {
+                    postHardwareKey(pid: window.pid, keyCode: combo.keyCode, flags: combo.flags)
+                } else {
+                    try sendNSEventKey(window: window, keyCode: combo.keyCode, characters: chars, modifiers: mods)
+                }
                 if i + 1 < count {
                     usleep(45_000)
                 }
@@ -700,6 +846,7 @@ public enum BackgroundInput {
         characters: String,
         modifiers: NSEvent.ModifierFlags
     ) throws {
+        try requireIPhoneMirroringForSyntheticKeys(window)
         let ts = ProcessInfo.processInfo.systemUptime
         let winID = Int(window.windowID)
         guard let down = NSEvent.keyEvent(

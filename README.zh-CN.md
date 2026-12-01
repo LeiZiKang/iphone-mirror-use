@@ -27,6 +27,7 @@
   - **后台无感截图**：使用缓存的 `ScreenCaptureKit` (`SCScreenshotManager`) 单窗口过滤，即使 `iPhone Mirroring` 被其他窗口完全遮挡也能 ~30–60ms 静默截图。
   - **后台精准点击与中英文打字**：通过 `NSEvent.mouseEvent` / `NSEvent.keyEvent` 桥接 `CGEvent.postToPid(pid)`，配合仅发往 `com.apple.ScreenContinuity` 进程的后台 `applicationActivated` + `AXWindow` 唤醒，**完全不改变 macOS 前台应用、不移动物理鼠标、不碰系统剪贴板**。你可以在 IDE 里正常打字，Agent 同时在 iPhone 里输入中文。
   - **系统快捷键走 `AXMenuBar`**：`home` (`⌘1`)、`app_switcher` (`⌘2`)、`spotlight` (`⌘3`)、`control_center`、`cmd+a/c/v/x/z` 均直接触发菜单项 `AXPress`，零焦点切换。
+  - **Mac 上的 iOS App（BOSS直聘、猎聘、脉脉、智联招聘等）绝不接收 NSEvent 合成按键**：UIKit 的 Mac 按键桥接会因此抛出未捕获异常导致 App 闪退。文字改为通过辅助功能写入（`AXValue`，写完回读校验）；不认这种写法的 App（Flutter）改用带真实键盘数据的硬件式按键事件，回车等按键同理。
   - **智能滚轮（防打断微脉冲）**：由于苹果 `ScreenContinuity` 原生在非激活状态会丢弃滚轮事件，`scroll` 内置了**人类输入间隙检测**（`CGEventSource.secondsSinceLastEventType`）：如果你正在打字或移鼠标，会先避让几百毫秒等自然停顿，再在 ~180ms 内完成滚动并原子恢复鼠标与前台窗口，随后立即重新武装后台 `postToPid` 状态（也支持 `allowFocusFallback: false` / `--no-focus-fallback` 严格后台模式）。
 - **借鉴 ego-lite 的文本优先高速闭环（`snapshot` + `@ref`）**：
   - `mirror_snapshot` 调用 Apple Silicon 神经网络引擎上的原生 `Vision` OCR（热态约 350ms），输出约 250 token 的结构化界面文本（按 `top_bar` / `content` / `bottom_bar` 分区）及可点击的 `@1`、`@2`… 引用编号，普通文字界面无需走慢速多模态看图。
@@ -37,7 +38,7 @@
   - 既是插件式多应用路由（所有 17 个 MCP 工具与 CLI 命令均支持 `app` / `--app` 参数），也是一层显式安全白名单——Agent 只能操作你放进 `apps.json` 的 App。
   - 每个 App 拥有独立的 `@1..@N` 快照引用表；Mac 版 iOS App 自动走 **100% 后台 `AXScroll`**（`AXScrollDownByPage` / `AXScrollUpByPage`），连滚动都完全不抢焦点、不动鼠标。
 - **Metal GPU 实时状态浮层 + 菜单栏急停开关（`MirrorUse.app`）**：
-  - Agent 操作任意目标窗口时，基于 **Metal 片元着色器** 在窗口边缘绘制流畅的青紫色发光边框、点击位置光波涟漪和毛玻璃动作胶囊（`MirrorUse · App · action`），余光一眼就能看到它在干嘛。
+  - Agent 操作目标窗口时，**Metal 着色器**沿窗口真实轮廓（含 iPhone 镜像的圆角）画一圈柔和的光：动作进行中变亮，点击处出现涟漪，读屏时一道光带自上而下扫过；窗口上方的小胶囊显示当前动作（如 `51job  Tapping “搜索”`）。可在菜单栏 **Glow Style** 里切换 Violet / Sapphire / Frost / Mint，暂停时固定为琥珀色；用 `mirror-use hud-demo [--theme violet] [--screen 显示器名]` 预览。浮层紧贴在目标窗口之上（被其他窗口遮挡时同样被遮住），会跟随窗口移动，淡出后完全不再绘制。
   - 完全鼠标穿透（`ignoresMouseEvents = true`）、绝不抢焦点（`canBecomeKey = false`）、对截屏与 OCR 完全不可见（`sharingType = .none`），淡出空闲后渲染循环暂停，实测 **0.0% CPU 占用**。
   - 顶部 **菜单栏状态图标** 实时展示当前操作 App、最近操作记录，并提供一键 **暂停 / 急停开关**（也可命令行 `mirror-use pause` / `mirror-use resume`）。
 - **可扩展的「经验包」体系（Experience Packs / Playbooks）**：

@@ -8,3 +8,6 @@ dist/
 *.log
 *.sock
 /tmp/
+
+# Private agent handoff notes, test plans and product notes. Never publish.
+.agent-memory/

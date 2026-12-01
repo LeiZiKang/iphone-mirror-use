@@ -1,8 +1,40 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import Vision
 
 public enum VisionOCR {
+    /// Loads the accurate zh-Hans/en-US text model in the background. The first recognition in a fresh
+    /// process can otherwise take 2-15 s; long-lived processes (MCP server, daemon) call this at launch
+    /// so the agent's first snapshot is as fast as the rest.
+    public static func prewarm() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            // Real glyphs are needed: on a blank image Vision skips the recognizer and nothing loads.
+            let size = CGSize(width: 640, height: 120)
+            guard let ctx = CGContext(
+                data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return }
+            ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let font = CTFontCreateWithName("PingFang SC" as CFString, 34, nil)
+            let attrs: [NSAttributedString.Key: Any] = [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1),
+            ]
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: "立即沟通 Search 职位 iOS", attributes: attrs))
+            ctx.textPosition = CGPoint(x: 20, y: 44)
+            CTLineDraw(line, ctx)
+            guard let image = ctx.makeImage() else { return }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = true
+            request.recognitionLanguages = ["zh-Hans", "en-US"]
+            try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        }
+    }
+
     /// Runs Apple native Vision text recognition on an iPhone Mirroring capture and maps bounding boxes
     /// into window-local logical coordinates (top-left origin).
     public static func recognize(

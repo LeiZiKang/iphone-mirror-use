@@ -1,32 +1,58 @@
 {
   "id": "ios-system",
   "name": "iOS System Navigation",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Core macOS iPhone Mirroring system navigation recipes and safety rules applicable to every iOS app.",
   "appHints": [],
   "tips": [
     "Keep clicks above safe_y (windowHeight - 34, e.g. y <= 850 on a 401x884 window) to avoid accidentally triggering the iOS Home bar gesture.",
     "Use 'home' (Cmd+1), 'app_switcher' (Cmd+2), and 'spotlight' (Cmd+3) instead of swiping the bottom edge.",
     "Prefer mirror_snapshot (@ref text map) first for speed; only request screenshots when icons, avatars, or non-text layout matter.",
-    "Use mirror_fill or mirror_batch with settle=true and observe='snapshot' to collapse multiple actions into one fast turn."
+    "Use mirror_fill or mirror_batch with settle=true and observe='snapshot' to collapse multiple actions into one fast turn.",
+    "Spotlight: tap the app's ICON in the row labelled 'App'. Tapping the app's name text in that row opens the app's iOS Settings page, and rows under '建议' are web search suggestions (they open Safari).",
+    "Tapping the status bar (top ~50pt) scrolls the current list back to the top; keep taps below it.",
+    "Scrolling on iPhone briefly brings iPhone Mirroring to the front (Apple ignores background wheel events). One mirror_scroll with a direction moves about a screen; don't spam small scrolls.",
+    "If typed text doesn't show, take a fresh screenshot before concluding: until 2026-12-01 a capture bug shrank the iPhone window whenever iOS showed its floating autocorrect chip ('× …'), which looked like failed typing. Chinese input works in 51job and Spotlight."
   ],
   "dangerZones": [
     {
       "label": "iOS Home Indicator",
       "reason": "Clicking or starting swipes within the bottom ~34pt triggers the Home gesture and backgrounds the current app."
+    },
+    {
+      "label": "Status bar (top ~50pt)",
+      "reason": "Tapping it scrolls the list to the top instead of hitting the control you meant."
     }
   ],
   "recipes": [
     {
       "id": "open_app_via_spotlight",
-      "description": "Open any iOS app by name using Spotlight (Cmd+3) without hunting across Home Screen pages.",
-      "params": ["app_name"],
+      "description": "Search for an app in Spotlight (Cmd+3) and return the results. Then tap the app's ICON in the 'App' row (not its name, not '建议' rows).",
+      "params": [
+        "app_name"
+      ],
       "observe": "snapshot",
       "steps": [
-        { "op": "key", "key": "spotlight" },
-        { "op": "wait", "ms": 450 },
-        { "op": "type", "text": "{{app_name}}", "pressEnter": true },
-        { "op": "wait_change", "timeoutMs": 3500 }
+        {
+          "op": "key",
+          "key": "spotlight"
+        },
+        {
+          "op": "wait",
+          "ms": 450
+        },
+        {
+          "op": "click_text",
+          "query": "搜索"
+        },
+        {
+          "op": "type",
+          "text": "{{app_name}}"
+        },
+        {
+          "op": "wait_change",
+          "timeoutMs": 2500
+        }
       ]
     },
     {
@@ -35,8 +61,14 @@
       "params": [],
       "observe": "snapshot",
       "steps": [
-        { "op": "key", "key": "home" },
-        { "op": "wait_change", "timeoutMs": 2000 }
+        {
+          "op": "key",
+          "key": "home"
+        },
+        {
+          "op": "wait_change",
+          "timeoutMs": 2000
+        }
       ]
     },
     {
@@ -45,7 +77,12 @@
       "params": [],
       "observe": "snapshot",
       "steps": [
-        { "op": "scroll", "direction": "down", "deltaY": -40, "steps": 10 }
+        {
+          "op": "scroll",
+          "direction": "down",
+          "deltaY": -40,
+          "steps": 10
+        }
       ]
     },
     {
@@ -54,7 +91,12 @@
       "params": [],
       "observe": "snapshot",
       "steps": [
-        { "op": "scroll", "direction": "up", "deltaY": 40, "steps": 10 }
+        {
+          "op": "scroll",
+          "direction": "up",
+          "deltaY": 40,
+          "steps": 10
+        }
       ]
     }
   ],

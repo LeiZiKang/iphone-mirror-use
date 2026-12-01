@@ -14,9 +14,27 @@ final class MCPServer {
     func run() async {
         // Disable stdout buffering so JSON-RPC responses flush immediately.
         setbuf(stdout, nil)
+        let executor = self.executor
+        DispatchQueue.global(qos: .userInitiated).async { executor.warmUp() } // never delay `initialize`
         let decoder = JSONDecoder()
+        let input = StdinLines()
+        let binary = BinaryWatcher()
+        if ProcessInfo.processInfo.environment["MIRROR_USE_MCP_RELOADED"] != nil {
+            unsetenv("MIRROR_USE_MCP_RELOADED")
+            // Tell the client the (possibly new) tool list should be fetched again.
+            writeJSON(["jsonrpc": "2.0", "method": "notifications/tools/list_changed"])
+        }
 
-        while let line = readLine(strippingNewline: true) {
+        while true {
+            // Between requests, swap to a freshly built binary in place (same pid, same pipes), so agents
+            // always test the newest build without reconnecting the MCP server.
+            if input.isEmpty, binary.changed() {
+                fputs("[mirror-use mcp] new build detected, reloading\n", stderr)
+                setenv("MIRROR_USE_MCP_RELOADED", "1", 1)
+                binary.reexec()
+                unsetenv("MIRROR_USE_MCP_RELOADED")
+            }
+            guard let line = input.next() else { break }
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
 
@@ -49,7 +67,7 @@ final class MCPServer {
                     "result": [
                         "protocolVersion": clientProto,
                         "capabilities": [
-                            "tools": ["listChanged": false]
+                            "tools": ["listChanged": true]
                         ],
                         "serverInfo": [
                             "name": "iphone-mirror-use",
@@ -429,7 +447,7 @@ final class MCPServer {
 
     private func receiptContent(_ r: ActionReceipt) -> [String: Any] {
         var lines: [String] = [
-            "ok=\(r.ok) action=\(r.action) \(r.detail) (\(r.elapsedMs)ms | focusStolen=\(r.focusStolen) cursorMoved=\(r.cursorMoved) via=\(r.deliveryMethod))"
+            "ok=\(r.ok) action=\(r.action) \(r.detail) (\(r.elapsedMs)ms | focusStolen=\(r.focusStolen) cursorMoved=\(r.cursorMoved) via=\(r.deliveryMethod))" + (r.warning.map { "\nWARNING: \($0)" } ?? "")
         ]
         if let snap = r.snapshot {
             lines.append("")
@@ -687,7 +705,7 @@ final class MCPServer {
                     "y": ["type": "number", "description": "Optional logical Y anchor (default 55% height)."],
                     "deltaX": ["type": "integer", "description": "Custom horizontal pixel delta per step."],
                     "deltaY": ["type": "integer", "description": "Custom vertical pixel delta per step (default -40)."],
-                    "steps": ["type": "integer", "description": "Number of wheel increments (default 8; ~15 steps = 1 screen)."],
+                    "steps": ["type": "integer", "description": "Number of wheel increments (default 8). With a direction on iPhone Mirroring, 8 steps ≈ half a screen; on iOS-on-Mac apps each call scrolls about a page."],
                     "usePhase": ["type": "boolean", "description": "Include trackpad gesture phases (default false)."],
                     "allowFocusFallback": ["type": "boolean", "description": "Apple's iPhone Mirroring ignores wheel events while inactive; when true (default), waits for a human typing/mouse lull, scrolls in ~180ms, and atomically restores cursor & previous frontmost app."],
                     "settle": ["type": "boolean"],
@@ -873,4 +891,78 @@ final class MCPServer {
         }
         return base
     }()
+}
+
+
+/// Line reader over fd 0 with its own buffer, so the process can `exec` itself between requests
+/// without losing bytes a C `FILE*` buffer would have read ahead.
+final class StdinLines {
+    private var buffer = Data()
+    private var eof = false
+
+    /// True when no unread bytes (not even a partial line) are buffered.
+    var isEmpty: Bool { buffer.isEmpty }
+
+    func next() -> String? {
+        while true {
+            if let nl = buffer.firstIndex(of: 0x0A) {
+                let lineData = buffer[buffer.startIndex..<nl]
+                buffer.removeSubrange(buffer.startIndex...nl)
+                return String(decoding: lineData, as: UTF8.self)
+            }
+            if eof {
+                guard !buffer.isEmpty else { return nil }
+                defer { buffer.removeAll() }
+                return String(decoding: buffer, as: UTF8.self)
+            }
+            var chunk = [UInt8](repeating: 0, count: 65_536)
+            let n = read(0, &chunk, chunk.count)
+            if n > 0 {
+                buffer.append(contentsOf: chunk[0..<n])
+            } else if n == 0 || (n < 0 && errno != EINTR) {
+                eof = true
+            }
+        }
+    }
+}
+
+/// Notices when `scripts/build-app.sh` replaced the installed binary this server was started from.
+final class BinaryWatcher {
+    private let resolvedPath: String
+    private var fingerprint: String?
+
+    init() {
+        let launch = CommandLine.arguments.first ?? ""
+        if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: launch) {
+            resolvedPath = target.hasPrefix("/")
+                ? target
+                : ((launch as NSString).deletingLastPathComponent as NSString).appendingPathComponent(target)
+        } else {
+            resolvedPath = Bundle.main.executablePath ?? launch
+        }
+        fingerprint = Self.fingerprint(of: resolvedPath)
+    }
+
+    private static func fingerprint(of path: String) -> String? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let date = attrs[.modificationDate] as? Date,
+              let size = attrs[.size] as? NSNumber else { return nil }
+        return "\(date.timeIntervalSince1970)-\(size)"
+    }
+
+    func changed() -> Bool {
+        guard let old = fingerprint, let now = Self.fingerprint(of: resolvedPath) else { return false }
+        return now != old && FileManager.default.isExecutableFile(atPath: resolvedPath)
+    }
+
+    /// Replaces this process with the new build. If that fails, keeps serving with the running code.
+    func reexec() {
+        // Let a build that is still copying/signing finish writing.
+        usleep(400_000)
+        var cArgs: [UnsafeMutablePointer<CChar>?] = CommandLine.arguments.map { strdup($0) }
+        cArgs.append(nil)
+        execv(resolvedPath, &cArgs)
+        fputs("[mirror-use mcp] reload failed (errno \(errno)); continuing with the running build\n", stderr)
+        fingerprint = Self.fingerprint(of: resolvedPath)
+    }
 }

@@ -37,7 +37,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key>
-  <string>dev.iphone-mirror-use.host</string>
+  <string>io.github.leizikang.iphonemirroruse</string>
   <key>CFBundleName</key>
   <string>MirrorUse</string>
   <key>CFBundleDisplayName</key>

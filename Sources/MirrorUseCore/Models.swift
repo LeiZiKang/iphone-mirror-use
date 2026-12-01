@@ -3,7 +3,7 @@ import Foundation
 public enum MirrorUseVersion {
     public static let current = "0.2.0"
     public static let bundleIdentifier = "com.apple.ScreenContinuity"
-    public static let hostBundleIdentifier = "dev.iphone-mirror-use.host"
+    public static let hostBundleIdentifier = "io.github.leizikang.iphonemirroruse"
 }
 
 public struct RectDTO: Codable, Equatable, Sendable {
@@ -242,12 +242,19 @@ public struct OCRItem: Codable, Equatable, Sendable {
     public let confidence: Double
     public let box: RectDTO
     public let center: PointDTO
+    /// Control kind from Accessibility ("button", "tab", "input", ...) when known.
+    public let role: String?
 
-    public init(text: String, confidence: Double, box: RectDTO, center: PointDTO) {
+    public init(text: String, confidence: Double, box: RectDTO, center: PointDTO, role: String? = nil) {
         self.text = text
         self.confidence = confidence
         self.box = box
         self.center = center
+        self.role = role
+    }
+
+    public func with(role: String) -> OCRItem {
+        OCRItem(text: text, confidence: confidence, box: box, center: center, role: role)
     }
 }
 
@@ -288,6 +295,8 @@ public struct ActionReceipt: Codable, Sendable {
     public let snapshot: SnapshotResult?
     public let screenshot: ScreenshotResult?
     public let matchedItem: OCRItem?
+    /// Set when the action ran but its effect looks doubtful (e.g. typed text isn't visible afterwards).
+    public let warning: String?
 
     public init(
         ok: Bool = true,
@@ -301,7 +310,8 @@ public struct ActionReceipt: Codable, Sendable {
         elapsedMs: Int = 0,
         snapshot: SnapshotResult? = nil,
         screenshot: ScreenshotResult? = nil,
-        matchedItem: OCRItem? = nil
+        matchedItem: OCRItem? = nil,
+        warning: String? = nil
     ) {
         self.ok = ok
         self.action = action
@@ -315,6 +325,16 @@ public struct ActionReceipt: Codable, Sendable {
         self.snapshot = snapshot
         self.screenshot = screenshot
         self.matchedItem = matchedItem
+        self.warning = warning
+    }
+
+    public func with(warning: String) -> ActionReceipt {
+        ActionReceipt(
+            ok: ok, action: action, detail: detail, focusStolen: focusStolen, cursorMoved: cursorMoved,
+            frontmostAppBefore: frontmostAppBefore, frontmostAppAfter: frontmostAppAfter,
+            deliveryMethod: deliveryMethod, elapsedMs: elapsedMs, snapshot: snapshot,
+            screenshot: screenshot, matchedItem: matchedItem, warning: warning
+        )
     }
 }
 
@@ -775,6 +795,11 @@ public enum MirrorUseError: Error, LocalizedError, Sendable {
     case timeout(String)
     case invalidArgument(String)
     case transportError(String)
+    /// The daemon could not be reached at all, so the request was never delivered. This is the only
+    /// failure after which retrying or running the action elsewhere cannot do it twice.
+    case daemonUnreachable(String)
+    /// An error message produced by the engine (locally or in the daemon), passed through verbatim.
+    case engine(String)
 
     public var errorDescription: String? {
         switch self {
@@ -789,13 +814,17 @@ public enum MirrorUseError: Error, LocalizedError, Sendable {
         case .inputFailed(let detail):
             return "Background input failed: \(detail)"
         case .textNotFound(let q):
-            return "Text not found on iPhone Mirroring screen: \"\(q)\""
+            return "Text not found on screen: \"\(q)\""
         case .timeout(let detail):
             return "Timed out: \(detail)"
         case .invalidArgument(let detail):
             return "Invalid argument: \(detail)"
         case .transportError(let detail):
             return "Daemon transport error: \(detail)"
+        case .daemonUnreachable(let detail):
+            return "Daemon unreachable: \(detail)"
+        case .engine(let message):
+            return message
         }
     }
 }

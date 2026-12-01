@@ -61,10 +61,19 @@ enum SkillGuide {
     - Before operating an unfamiliar app, run `mirror_pack_list(matchCurrentScreen: true)` to check if a pack already exists with proven recipes and danger zones.
     - When you discover a repeatable workflow or UI quirk, persist it with `mirror_pack_save` (`~/.config/iphone-mirror-use/packs/<id>.json`) so future runs are faster and safer.
 
+    ## Reading Results Correctly
+
+    - iOS-on-Mac snapshots include Accessibility controls tagged `<button>` / `<tab>` / `<input>`; prefer them as targets.
+    - `text=` prefers an exact match, then a control; an out-of-range `occurrence` is an error.
+    - A changed screen re-locates `@ref`s by text or fails with "no longer on screen": snapshot again instead of retrying.
+    - `WARNING:` after `type`/`fill` = text not visible (unfocused field, password field, or iPhone pinyin keyboard holding letters in a `× …` chip). Press `escape`, tap the field, retype.
+    - iPhone `scroll` briefly brings the window forward; one call with a direction moves about a screen.
+
     ## Safety Rules
 
     - Never attempt to solve CAPTCHAs or bypass authentication / lock screens; if `screenState` is `locked`, `in_use`, or `paused`, stop and ask the user.
-    - Always check `focusStolen` and `cursorMoved` in receipts (both should remain `false`).
+    - Always check `focusStolen` and `cursorMoved` in receipts (both should remain `false`; iPhone `scroll` restores both itself).
+    - Never tap buttons that act for the user (apply, chat with a recruiter, add friend, purchase) unless asked; check pack `dangerZones` first.
 
     [iphone-mirror-use:skill] end of guide
     """
