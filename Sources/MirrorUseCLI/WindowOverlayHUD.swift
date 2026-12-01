@@ -75,33 +75,39 @@ final class WindowOverlayHUD {
         float d = sdRoundedBox(px - center, halfSize, u.cornerRadius);
         float absD = abs(d);
 
-        // Flowing angular gradient around the perimeter (Apple Intelligence / cyan-sapphire-violet glow)
+        // Flowing iridescent gradient around perimeter (Apple Intelligence / cyan -> electric blue -> violet -> magenta)
         float angle = atan2(px.y - center.y, px.x - center.x);
-        float wave = 0.5 + 0.5 * sin(angle * 2.0 - u.time * 2.6);
-        float breath = 0.82 + 0.18 * sin(u.time * 3.2);
+        float w1 = 0.5 + 0.5 * sin(angle * 2.0 - u.time * 3.0);
+        float w2 = 0.5 + 0.5 * cos(angle * 3.0 + u.time * 2.1);
+        float breath = 0.84 + 0.16 * sin(u.time * 3.5);
 
-        float3 cyan = float3(0.10, 0.88, 1.00);
-        float3 violet = float3(0.58, 0.34, 1.00);
+        float3 cyan = float3(0.05, 0.92, 1.00);
+        float3 sapphire = float3(0.22, 0.52, 1.00);
+        float3 violet = float3(0.68, 0.28, 1.00);
         float3 orange = float3(1.00, 0.58, 0.14);
-        float3 baseCol = (u.pausedFlag > 0.5) ? orange : mix(cyan, violet, wave);
+        float3 flowCol = mix(mix(cyan, sapphire, w1), violet, w2 * 0.75);
+        float3 baseCol = (u.pausedFlag > 0.5) ? orange : flowCol;
 
-        // Crisp 2.4px core stroke + soft exponential GPU halo
-        float coreLine = smoothstep(2.6, 0.7, absD);
-        float halo = exp(-absD * 0.32) * 0.42 * breath;
-        float borderAlpha = clamp((coreLine * 0.95 + halo) * u.intensity, 0.0, 1.0);
-        float3 col = baseCol * (coreLine * 1.15 + halo);
+        // Crisp 3.2px core stroke + vivid GPU inner/outer glow halo
+        float coreLine = smoothstep(3.4, 0.9, absD);
+        float outerHalo = exp(-absD * 0.20) * 0.62 * breath;
+        float innerEdge = (d < 0.0) ? exp(-absD * 0.16) * 0.26 * breath : 0.0;
+        float borderAlpha = clamp((coreLine * 0.98 + outerHalo + innerEdge) * u.intensity, 0.0, 1.0);
+        float3 col = baseCol * (coreLine * 1.25 + outerHalo * 1.1 + innerEdge);
         float alpha = borderAlpha;
 
-        // GPU tap ripple ring at synthetic click coordinate
-        if (u.rippleAge >= 0.0 && u.rippleAge < 0.45) {
-            float t = u.rippleAge / 0.45;
-            float r = 6.0 + t * 24.0;
+        // Vivid 60fps GPU double-ring tap ripple at synthetic click coordinate
+        if (u.rippleAge >= 0.0 && u.rippleAge < 0.65) {
+            float t = u.rippleAge / 0.65;
+            float r1 = 8.0 + t * 34.0;
+            float r2 = 4.0 + max(0.0, t - 0.14) * 26.0;
             float dist = length(px - u.ripplePos);
-            float ring = smoothstep(2.4, 0.5, abs(dist - r)) * (1.0 - t);
-            float dotCore = smoothstep(4.5, 1.0, dist) * (1.0 - t) * 0.85;
-            float ripA = clamp((ring + dotCore) * u.intensity, 0.0, 1.0);
+            float ring1 = smoothstep(3.0, 0.6, abs(dist - r1)) * (1.0 - t);
+            float ring2 = smoothstep(2.2, 0.5, abs(dist - r2)) * max(0.0, 1.0 - t * 1.15) * 0.7;
+            float dotCore = smoothstep(6.0, 1.2, dist) * (1.0 - t) * 0.95;
+            float ripA = clamp((ring1 + ring2 + dotCore) * u.intensity, 0.0, 1.0);
             float3 ripCol = mix(cyan, violet, t);
-            col = mix(col, ripCol, ripA);
+            col = mix(col, ripCol * 1.2, ripA);
             alpha = max(alpha, ripA);
         }
 
@@ -184,7 +190,7 @@ final class WindowOverlayHUD {
                 cornerRadius: 14.0,
                 pausedFlag: isPausedState ? 1.0 : 0.0,
                 ripplePos: ripplePos,
-                rippleAge: (ripAge >= 0 && ripAge < 0.5) ? ripAge : -1.0,
+                rippleAge: (ripAge >= 0 && ripAge < 0.65) ? ripAge : -1.0,
                 intensity: intensity
             )
             _ = scale
@@ -206,13 +212,16 @@ final class WindowOverlayHUD {
     private var pillLabel: NSTextField?
     private var hideWorkItem: DispatchWorkItem?
     var enabled: Bool = true
-    private let pad: CGFloat = 8.0
+    private let pad: CGFloat = 14.0
 
-    func show(windowFrame: RectDTO, label: String, clickLocalPoint: PointDTO?, isPaused: Bool, lingerSeconds: TimeInterval = 1.8) {
+    func show(windowFrame: RectDTO, label: String, clickLocalPoint: PointDTO?, isPaused: Bool, lingerSeconds: TimeInterval = 2.6) {
         guard enabled else {
             hideImmediately()
             return
         }
+
+        // Ensure app is never hidden (without stealing foreground activation) so the floating panel renders.
+        NSApp.unhideWithoutActivation()
 
         hideWorkItem?.cancel()
         let primaryH = NSScreen.screens.first?.frame.height ?? 1080.0

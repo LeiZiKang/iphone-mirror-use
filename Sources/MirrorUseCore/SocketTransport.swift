@@ -117,10 +117,11 @@ public enum SocketTransport {
             throw MirrorUseError.transportError("MirrorUse.app not found at \(appPath). Run ./scripts/build-app.sh or pass --direct.")
         }
 
-        // Launch strictly in background (-g = do not bring to foreground, -j = hidden) so focus is never stolen.
+        // Launch in background (-g = do not bring to foreground / do not steal focus).
+        // Do NOT pass -j (hidden), otherwise macOS suppresses floating HUD NSPanels.
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        proc.arguments = ["-g", "-j", "-a", appPath, "--args", "daemon", "--socket", socketPath]
+        proc.arguments = ["-g", "-a", appPath, "--args", "daemon", "--socket", socketPath]
         try proc.run()
         proc.waitUntilExit()
 
