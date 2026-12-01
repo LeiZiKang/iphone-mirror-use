@@ -200,4 +200,39 @@ final class MirrorUseCoreTests: XCTestCase {
         let long = String(repeating: "职", count: 20)
         XCTAssertEqual(BackgroundInput.typingUnits(long).map(\.count), [16, 4])
     }
+
+    /// Half-hidden rows read as garbage are squat for their width; small but whole text is not.
+    func testClippedLineShapeCheck() {
+        func item(_ text: String, w: Double, h: Double) -> OCRItem {
+            OCRItem(text: text, confidence: 0.3, box: RectDTO(x: 0, y: 0, width: w, height: h), center: PointDTO(x: w / 2, y: h / 2))
+        }
+        // Measured on BOSS直聘: a row half under the sticky header.
+        XCTAssertTrue(ClippedLineFilter.looksCutInHalf(item("買父工：猫头脚", w: 74.9, h: 8.3)))
+        // 脉脉's small "AI简历" badge: whole glyphs, just a small font.
+        XCTAssertFalse(ClippedLineFilter.looksCutInHalf(item("AI简历＞", w: 33.6, h: 8.3)))
+        // Latin-only text is never judged by shape.
+        XCTAssertFalse(ClippedLineFilter.looksCutInHalf(item("U3D", w: 22.1, h: 8.5)))
+        // Measured on 智联招聘: a line half under the white bottom bar (no edge to detect).
+        XCTAssertLessThan(ClippedLineFilter.squashRatio(item("小木味茶中塗口出牌", w: 134.1, h: 7.2)) ?? 1, 0.7)
+        XCTAssertGreaterThan(ClippedLineFilter.squashRatio(item("AI简历＞", w: 33.6, h: 8.3)) ?? 0, 0.85)
+        XCTAssertTrue(ClippedLineFilter.containsKana("オーチの公ミ"))
+        XCTAssertFalse(ClippedLineFilter.containsKana("上海・金桥 ー 全栈"))
+    }
+
+    func testBatchRequestDefaultsAndReadableErrors() throws {
+        let req = try JSONDecoder().decode(BatchRequest.self, from: Data(#"{"actions":[{"op":"sleep","ms":5}]}"#.utf8))
+        XCTAssertTrue(req.settleAfter)
+        XCTAssertEqual(req.observe, .snapshot)
+        XCTAssertThrowsError(try JSONDecoder().decode(BatchRequest.self, from: Data(#"{"actions":[{"ms":5}]}"#.utf8))) { error in
+            XCTAssertTrue(readableError(error).contains("\"op\""), readableError(error))
+        }
+    }
+
+    func testAccessibilityLabelMatching() {
+        XCTAssertTrue(AccessibilitySnapshot.labelMatches("iOS客户端开发工程师/iOS工程师\n20-30k\n上海前言  100-499人", expected: "上海前言 100-499人"))
+        XCTAssertTrue(AccessibilitySnapshot.labelMatches("iOS", expected: "ios"))
+        XCTAssertTrue(AccessibilitySnapshot.labelMatches("全栈工程师", expected: "全栈工程帅")) // OCR misread
+        XCTAssertFalse(AccessibilitySnapshot.labelMatches("竞争激烈？让简历脱颖而出！", expected: "iOS"))
+        XCTAssertFalse(AccessibilitySnapshot.labelMatches(nil, expected: "iOS"))
+    }
 }

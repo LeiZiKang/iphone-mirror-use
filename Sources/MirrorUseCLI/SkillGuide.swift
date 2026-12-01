@@ -1,79 +1,74 @@
 import Foundation
 import MirrorUseCore
 
+/// Printed by `mirror-use skill`. Keep in sync with skills/iphone-mirror-use/SKILL.md (same body).
 enum SkillGuide {
     static let text = """
-    [iphone-mirror-use:skill] usage guide v\(MirrorUseVersion.current) (macOS)
+    [iphone-mirror-use:skill] usage guide v\(MirrorUseVersion.current), build \(MirrorUseVersion.buildStamp)
 
     # iphone-mirror-use
 
-    Non-intrusive, background macOS iPhone Mirroring automation for AI agents (Antigravity, Claude Code, Claude Desktop, MCP & CLI).
-    - Zero mouse hijacking: never moves the physical cursor.
-    - Zero focus stealing: never activates iPhone Mirroring; the user can keep typing in another app simultaneously.
-    - Text-first speed (inspired by ego-lite): use `snapshot` (`@1..@N` refs) for fast ~120ms loops instead of slow full-image turns.
+    Operate iPhone apps (through macOS iPhone Mirroring) and Mac apps (including iOS apps running on the Mac) in the background: read the screen, tap, type Chinese or English, scroll. It never moves the person's mouse, never steals keyboard focus and never uses the clipboard, so they can keep working while you act.
 
-    ## Fast Agent Loop (Recommended)
+    ## Before you start
 
-    1. **Start with `snapshot`** (text-only, ~120ms, ~250 tokens):
-       Returns structured layout zones (`top_bar`, `content`, `bottom_bar`) with clickable `@1`, `@2`, ... refs and logical `(x, y)` centers.
-    2. **Act using `@ref` or `text=...` + `observe: "snapshot"`**:
-       - `click(target: "@6", settle: true, observe: "snapshot")`
-       - `fill(target: "@2", text: "搜索关键词", pressEnter: true, settle: true, observe: "snapshot")`
-       - `batch(actions: [...], settleAfter: true, observe: "snapshot")` — group multiple known steps into ONE tool call!
-    3. **Use `screenshot` only when visuals/icons matter**:
-       - `snapshot(withScreenshot: true, annotate: true)` draws Set-of-Mark `@1..@N` pills over the screen in one call.
-       - `screenshot(crop: [x1, y1, x2, y2])` zooms in at native 2x Retina resolution for tiny details.
-       - `screenshot(grid: true)` overlays logical coordinate gridlines for icon-only buttons with no text.
-    4. **Avoid blind sleeps**:
-       - Set `settle: true` on `click`/`fill`/`key`/`scroll`/`swipe`, or call `wait(waitChange: true)` / `wait(query: "Expected Label")`.
-    5. **Respect iPhone Home Indicator safe area**:
-       - Keep taps/swipes above `safe_y` (typically `windowHeight - 34`, e.g. `y <= 850` on a `401x884` window). Taps near the very bottom edge trigger the iOS Home gesture.
-    6. **Navigation shortcuts (background, zero focus steal)**:
-       - `key("home")` (`⌘1`), `key("app_switcher")` (`⌘2`), `key("spotlight")` (`⌘3`), `key("return")`, `key("delete")`, `key("escape")`.
+    1. `mirror_status` (CLI: `mirror-use status --app <id>`): permissions should all be `true`; `build` shows which build is running. If a permission is false, ask the person to open the MirrorUse window (`mirror-use window`) and grant it; don't try to work around it.
+    2. `mirror_apps` lists the apps you may operate. Only registered apps can be targeted. If the app you need is missing, `mirror_apps(action: "discover")` shows running windows; add one with `mirror_apps(action: "add", id, name, bundleId, kind: "ios_on_mac" | "macos_app")`, after the person agrees.
+    3. `mirror_pack_list(matchCurrentScreen: true)`: an Experience Pack may already hold tips, `dangerZones` and recipes for this app. Read it before acting.
+    4. If `screenState` is `locked`, `in_use` (the iPhone is being used) or `paused`, stop and tell the person.
 
-    ## CLI Quick Reference
+    ## Working loop
+
+    1. **Read with `mirror_snapshot`** (about 0.3-0.8 s): text with refs `@1..@N`, positions and zones (`top_bar` / `content` / `bottom_bar`). In Mac apps it also lists Accessibility controls tagged `<button>`, `<tab>`, `<input>` (icon buttons, faint placeholders); a nameless icon button shows as `"icon" <button>` (often a back arrow). Lines cut in half by a list edge or bar are left out; dark screens are read too.
+    2. **Act and observe in one call**: `click(target: "@6", settle: true, observe: "snapshot")`, `fill(target: "@2", text: "...", pressEnter: true, settle: true, observe: "snapshot")`, or several known steps in one `batch`.
+    3. **Look at an image only when you need to**: `snapshot(withScreenshot: true, annotate: true)` for icons, `screenshot(crop: [x1, y1, x2, y2])` to zoom, `screenshot(grid: true)` for icon-only buttons.
+    4. **Wait adaptively**: `settle: true` (it also waits out a blank or loading screen, up to 1.5 s more), or `mirror_wait(query: "...")`, instead of fixed sleeps.
+    5. **Save what you learn**: a repeatable flow or an app quirk goes into a pack with `mirror_pack_save`.
+
+    ## How actions behave
+
+    - **Tap**: in Mac apps a plain tap presses the control through Accessibility (`deliveryMethod: AXPress`); it works on any display and while other windows cover the app. With an `@ref` or `text=` target only a control whose name matches is pressed. Long press, double tap and iPhone Mirroring use mouse events.
+    - **Targets**: `@ref` from the latest snapshot; `text=Label` prefers an exact match, then a control, then text containing it (`text="Exact"` or `occurrence` to choose); or `x`/`y` in window points. If the screen changed since the snapshot, an `@ref` is found again by its text, or the call fails asking for a new snapshot: take one, don't retry blindly. An out-of-range `occurrence` is an error.
+    - **Type / fill**: Mac apps receive the text through Accessibility and it is read back to confirm. iPhone Mirroring types key events; Chinese is sent in runs; `clearFirst` deletes the old text character by character, wherever the cursor landed.
+    - **Scroll**: Mac apps scroll fully in the background, about a page per call. On iPhone Mirroring a scroll briefly brings the window forward (Apple ignores background scrolling) and restores everything; one call with a direction moves about a screen, so don't spam small scrolls. If another app (e.g. a full-screen game) keeps focus, the scroll fails with an error and sends nothing: tap what is visible or ask the person.
+    - **iPhone keys**: `key("home")`, `key("app_switcher")`, `key("spotlight")`, `return`, `delete`, `escape`. Keep taps above `safeMaxY` (bottom ~34 pt triggers the Home gesture) and below the status bar (tapping it scrolls to top).
+
+    ## Reading receipts
+
+    - `ok: true` means the input was delivered. It does not prove the app reacted: use `settle` and `observe`.
+    - `WARNING:` means it may not have worked: the screen didn't change after `settle`, or typed text isn't visible on iPhone afterwards (unfocused or password field). Look at the screen before going on.
+    - `focusStolen` and `cursorMoved` should be `false`.
+    - CLI output is a one-line receipt plus the screen text (with `--observe snapshot`); add `--json` for the full structure.
+    - `batch` needs only `actions` (`settleAfter` defaults to true, `observe` to `snapshot`); an invalid request names the missing or wrong field.
+
+    ## Safety
+
+    - Never tap anything that acts for the person (apply, send, chat, add friend, purchase, delete) unless they asked for exactly that. Check the pack's `dangerZones` first.
+    - Never solve CAPTCHAs or get past sign-in, lock screens or payment prompts: stop and ask.
+    - Only operate the registered app the task is about.
+
+    ## CLI quick reference
 
     ```bash
-    mirror-use doctor
-    mirror-use app list | discover | add <id> --name "<Name>" --bundle "<bundleId>"
-    mirror-use status [--app <id>]
-    mirror-use snapshot [--app <id>] [--with-screenshot /tmp/snap.jpg] [--annotate]
-    mirror-use screenshot --out /tmp/screen.jpg [--scale 1.0] [--grid] [--crop x1,y1,x2,y2]
-    mirror-use click --target @6 [--settle] [--observe snapshot]
-    mirror-use click 200 420 [--clicks 2] [--hold-ms 600]
-    mirror-use fill --target @2 --text "你好世界" [--clear] [--enter] [--settle] [--observe snapshot]
-    mirror-use type "Hello 世界" [--enter] [--clear]
-    mirror-use key home | app_switcher | spotlight | return | delete | cmd+a
-    mirror-use scroll down --steps 6 --delta 40 [--observe snapshot]
-    mirror-use swipe 200 650 200 220 [--duration-ms 320] [--observe snapshot]
-    mirror-use ocr [--query "搜索"]
-    mirror-use wait-text "结果" [--timeout-ms 8000]
-    mirror-use wait-change [--timeout-ms 4000]
-    mirror-use batch --json '{"actions":[{"op":"click","target":"@2"},{"op":"type","text":"hi","pressEnter":true}],"observe":"snapshot"}'
-    mirror-use pack list --match
-    mirror-use pack get ios-system
-    mirror-use pack run ios-system open_app_via_spotlight --param app_name=Notes
-    mirror-use pack learn my-app "Wait 2s after clicking search before reading autocomplete"
+    mirror-use doctor                       # build, daemon, permissions
+    mirror-use --version
+    mirror-use app list | discover | add <id> --name "<Name>" --bundle <bundleId> --kind ios_on_mac|macos_app
+    mirror-use --app <id> status
+    mirror-use --app <id> snapshot [--with-screenshot /tmp/s.jpg --annotate]
+    mirror-use --app <id> screenshot --out /tmp/s.jpg [--crop x1,y1,x2,y2] [--grid]
+    mirror-use --app <id> click @6 | "text=Label" | <x> <y> | --x <x> --y <y>   [--settle] [--observe snapshot] [--json]
+    mirror-use --app <id> click @6 --hold-ms 600          # long press
+    mirror-use --app <id> fill --target @2 --text "你好" [--clear] [--enter] [--settle] [--observe snapshot]
+    mirror-use --app <id> type "Hello 世界" [--enter] [--clear]
+    mirror-use --app <id> key home | app_switcher | spotlight | return | delete | escape | cmd+a
+    mirror-use --app <id> scroll down [--steps 8]
+    mirror-use --app <id> swipe 200 650 200 220 [--duration-ms 320]
+    mirror-use --app <id> ocr [--query "..."]
+    mirror-use --app <id> wait-text "..." [--timeout-ms 8000]
+    mirror-use --app <id> batch --json '{"actions":[{"op":"click","target":"@2"},{"op":"type","text":"hi","pressEnter":true}],"observe":"snapshot"}'
+    mirror-use pack list --match | get <id> | run <id> <recipe> --param k=v | learn <id> "<tip>"
+    mirror-use window | permissions | pause | resume
     ```
-
-    ## Experience Packs (Playbooks / Plugins)
-
-    - Before operating an unfamiliar app, run `mirror_pack_list(matchCurrentScreen: true)` to check if a pack already exists with proven recipes and danger zones.
-    - When you discover a repeatable workflow or UI quirk, persist it with `mirror_pack_save` (`~/.config/iphone-mirror-use/packs/<id>.json`) so future runs are faster and safer.
-
-    ## Reading Results Correctly
-
-    - iOS-on-Mac snapshots include Accessibility controls tagged `<button>` / `<tab>` / `<input>`; prefer them as targets.
-    - `text=` prefers an exact match, then a control; an out-of-range `occurrence` is an error.
-    - A changed screen re-locates `@ref`s by text or fails with "no longer on screen": snapshot again instead of retrying.
-    - `WARNING:` after `type`/`fill` = text not visible (unfocused field, password field, or iPhone pinyin keyboard holding letters in a `× …` chip). Press `escape`, tap the field, retype.
-    - iPhone `scroll` briefly brings the window forward; one call with a direction moves about a screen.
-
-    ## Safety Rules
-
-    - Never attempt to solve CAPTCHAs or bypass authentication / lock screens; if `screenState` is `locked`, `in_use`, or `paused`, stop and ask the user.
-    - Always check `focusStolen` and `cursorMoved` in receipts (both should remain `false`; iPhone `scroll` restores both itself).
-    - Never tap buttons that act for the user (apply, chat with a recruiter, add friend, purchase) unless asked; check pack `dangerZones` first.
 
     [iphone-mirror-use:skill] end of guide
     """

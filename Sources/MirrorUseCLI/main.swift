@@ -174,7 +174,7 @@ struct MirrorUseCLIApp {
             exit(0)
         }
         if cmd == "-v" || cmd == "--version" || cmd == "version" {
-            print("iphone-mirror-use \(MirrorUseVersion.current)")
+            print("iphone-mirror-use \(MirrorUseVersion.current) (build \(MirrorUseVersion.buildStamp))")
             exit(0)
         }
         if cmd == "skill" {
@@ -212,7 +212,7 @@ struct MirrorUseCLIApp {
                 do {
                     try SocketTransport.runServer(socketPath: socketPath, engine: engine)
                 } catch {
-                    fputs("ERROR: \(error.localizedDescription)\n", stderr)
+                    fputs("ERROR: \(readableError(error))\n", stderr)
                     exit(1)
                 }
             }
@@ -226,7 +226,7 @@ struct MirrorUseCLIApp {
                 print("{\"ok\":true,\"socket\":\"\(socketPath)\"}")
                 exit(0)
             } catch {
-                fputs("ERROR: \(error.localizedDescription)\n", stderr)
+                fputs("ERROR: \(readableError(error))\n", stderr)
                 exit(1)
             }
         }
@@ -267,12 +267,12 @@ struct MirrorUseCLIApp {
                 try await runCLI(cmd: cmd, args: rest, appTarget: capturedAppTarget, executor: executor, socketPath: capturedSocketPath)
                 exit(0)
             } catch {
-                let errObj: [String: Any] = ["ok": false, "error": error.localizedDescription]
+                let errObj: [String: Any] = ["ok": false, "error": readableError(error)]
                 if let data = try? JSONSerialization.data(withJSONObject: errObj),
                    let str = String(data: data, encoding: .utf8) {
                     fputs("\(str)\n", stderr)
                 } else {
-                    fputs("ERROR: \(error.localizedDescription)\n", stderr)
+                    fputs("ERROR: \(readableError(error))\n", stderr)
                 }
                 exit(1)
             }
@@ -362,7 +362,7 @@ struct MirrorUseCLIApp {
             let daemonAlive = SocketTransport.isDaemonAlive(socketPath: socketPath)
             let data = try await executor.call(method: "status", params: StatusRequest(app: appTarget))
             let status = try decoder.decode(StatusResponse.self, from: data)
-            print("iphone-mirror-use doctor (v\(MirrorUseVersion.current))")
+            print("iphone-mirror-use doctor (v\(MirrorUseVersion.current), build \(MirrorUseVersion.buildStamp))")
             print("  Host app bundle : \(SocketTransport.defaultAppBundlePath) [\(appInstalled ? "installed" : "missing - run ./scripts/build-app.sh")]")
             print("  Daemon socket   : \(socketPath) [\(daemonAlive ? "running" : "stopped")]")
             print("  Apps registry   : \(AppRegistry.configURL.path) [\(AppRegistry.load().apps.count) apps]")
@@ -441,9 +441,9 @@ struct MirrorUseCLIApp {
         case "click", "long-press":
             let pos = positionalArgs(args)
             var target = flagValue(args, "--target")
-            var x: Double? = nil
-            var y: Double? = nil
-            if target == nil {
+            var x: Double? = doubleFlag(args, "--x")
+            var y: Double? = doubleFlag(args, "--y")
+            if target == nil && x == nil {
                 if pos.count == 1 {
                     target = pos[0]
                 } else if pos.count >= 2, let px = Double(pos[0]), let py = Double(pos[1]) {
@@ -771,7 +771,44 @@ struct MirrorUseCLIApp {
         return mode
     }
 
+    /// `--json` on its own asks for the full receipt; `--json '{...}'` is batch's inline input.
+    private static var wantsFullJSON: Bool {
+        let a = CommandLine.arguments
+        guard let i = a.firstIndex(of: "--json") else { return false }
+        let next = i + 1 < a.count ? a[i + 1].trimmingCharacters(in: .whitespaces) : ""
+        return !(next.hasPrefix("{") || next.hasPrefix("["))
+    }
+
     private static func printPrettyData(_ data: Data) {
+        // An action that came back with a snapshot: print a one-line receipt and the snapshot's text map
+        // instead of every node twice (agents read the text; `--json` gives the full structure).
+        if !wantsFullJSON, let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           (dict["snapshot"] as? [String: Any])?["text"] is String || (dict["action"] is String && dict["deliveryMethod"] != nil) || dict["receipts"] is [Any] {
+            let text = (dict["snapshot"] as? [String: Any])?["text"] as? String
+            var head: [String] = []
+            for key in ["ok", "action", "completed", "total", "elapsedMs", "focusStolen", "cursorMoved", "deliveryMethod"] {
+                guard let v = dict[key] else { continue }
+                if let n = v as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() {
+                    head.append("\(key)=\(n.boolValue)")
+                } else {
+                    head.append("\(key)=\(v)")
+                }
+            }
+            print(head.joined(separator: " "))
+            if let detail = dict["detail"] as? String { print("detail: \(detail)") }
+            if let warning = dict["warning"] as? String { print("WARNING: \(warning)") }
+            if let steps = dict["receipts"] as? [[String: Any]] {
+                for (i, r) in steps.enumerated() {
+                    if let w = r["warning"] as? String { print("WARNING (step \(i + 1)): \(w)") }
+                }
+            }
+            if let path = (dict["screenshot"] as? [String: Any])?["outPath"] as? String { print("screenshot: \(path)") }
+            if let text {
+                print("")
+                print(text)
+            }
+            return
+        }
         if let obj = try? JSONSerialization.jsonObject(with: data),
            let pretty = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
            let str = String(data: pretty, encoding: .utf8) {
@@ -783,7 +820,7 @@ struct MirrorUseCLIApp {
 
     private static func printUsage() {
         print("""
-        iphone-mirror-use v\(MirrorUseVersion.current) — Non-intrusive background macOS iPhone Mirroring for AI agents
+        iphone-mirror-use v\(MirrorUseVersion.current) (build \(MirrorUseVersion.buildStamp)) — operate iPhone (via iPhone Mirroring) and Mac apps in the background for AI agents
 
         Usage:
           mirror-use mcp [--direct]                     Start stdio MCP server (Antigravity / Claude Code / Claude Desktop)
@@ -792,16 +829,16 @@ struct MirrorUseCLIApp {
           mirror-use status                             JSON window info, permissions, and screen state
           mirror-use snapshot [--with-screenshot path]  Fast text-first @1..@N snapshot (optional Set-of-Mark image)
           mirror-use screenshot --out path [options]    Silent background screenshot (--crop, --grid, --annotate, --scale)
-          mirror-use click <@ref|text=...|x y>          Background tap / double-tap / long-press (zero cursor/focus steal)
-          mirror-use fill --target @ref --text "..."    Atomic click + clear + Unicode type + Enter + observe
+          mirror-use click <@ref|text=...|x y>          Background tap / long-press (--hold-ms 600); Mac apps: Accessibility press
+          mirror-use fill --target @ref --text "..."    Atomic click + clear (--clear) + type + Enter (--enter) + observe
           mirror-use type "<text>" [--enter] [--clear]  Background Unicode typing (ASCII, Chinese, emoji; zero clipboard)
           mirror-use key <home|app_switcher|spotlight|return|delete|cmd+a>
-          mirror-use scroll <up|down|left|right> [--steps 6] [--delta 40]
+          mirror-use scroll <up|down|left|right> [--steps 6] [--delta 40]  (iPhone: errors if the window can't come forward)
           mirror-use swipe <x1> <y1> <x2> <y2> [--duration-ms 320]
           mirror-use ocr [--query "..."]                Apple Vision OCR with logical bounding boxes
           mirror-use wait-text "<query>"                Adaptive wait for text to appear or disappear
           mirror-use wait-change                        Adaptive wait for UI transition to finish settling
-          mirror-use batch --json '<JSON>'              Execute multi-step sequence in one round-trip
+          mirror-use batch --json '<JSON>'              Multi-step sequence in one round-trip; only "actions" is required
           mirror-use app list | discover | add | remove Manage registered target apps (~/.config/iphone-mirror-use/apps.json)
           mirror-use pack list [--match]                List installed Experience Packs (auto-match current screen)
           mirror-use pack get <id>                      Inspect a pack's tips, danger zones, and recipes
@@ -813,10 +850,18 @@ struct MirrorUseCLIApp {
           mirror-use permissions                        Ask macOS to list MirrorUse.app for Accessibility + Screen Recording
           mirror-use hud-demo [--theme ID] [--screen NAME] Preview the window activity glow on a stand-in window
 
+        Action flags: --settle waits for the screen to settle (and past blank/loading frames);
+        --observe snapshot|screenshot|both returns the new screen with the receipt.
+
         Global options:
           --app, -a <id>      Target app ID or alias from apps.json (default: iphone-mirroring)
           --direct            Run in-process instead of via MirrorUse.app Unix-socket daemon
           --socket <path>     Custom Unix socket path (default /tmp/iphone-mirror-use-<uid>.sock)
+          --json              Print the full JSON receipt instead of the short receipt + screen text
+          --version           Show version and build (commit + build time)
+
+        First run: ./scripts/build-app.sh, grant permissions in the MirrorUse window, then mirror-use doctor.
+        Agents: read `mirror-use skill` before acting.
         """)
     }
 }

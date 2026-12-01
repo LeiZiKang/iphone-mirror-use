@@ -38,6 +38,7 @@ Many mobile apps (especially job boards, banking, messaging, and consumer apps) 
   - Works out of the box on **iPhone Mirroring** (`defaultApp: "iphone-mirroring"`), AND lets users register any Apple Silicon **iOS-on-Mac (`UIKitForMac`)** or macOS app in `apps.json` (see [`apps.example.json`](./apps.example.json)).
   - Acts as both a pluggable multi-app router (`--app <id|alias>` / `app` parameter on all 17 MCP tools) and an explicit safety allowlist so agents only touch apps you register.
   - Each app gets its own isolated `@1..@N` ref cache, and iOS-on-Mac apps automatically use **100% background `AXScroll`** (`AXScrollDownByPage` / `AXScrollUpByPage`) with zero focus or cursor stealing.
+- **Add any app without a new release**: the apps an agent may operate are data, not code. Run `mirror-use app discover` to list running windows, then `mirror-use app add <id> --name "<Name>" --bundle <bundle id> --kind ios_on_mac|macos_app` (or call `mirror_apps` from an agent). Accessibility-based tapping, typing and scrolling work for any Mac or iOS-on-Mac app; app-specific know-how goes into an Experience Pack.
 - **Metal GPU Live Activity HUD & Menu Bar Emergency Stop (`MirrorUse.app`)**:
   - While an agent operates a window, a **Metal shader** draws a soft glow that hugs the window's real outline (iPhone Mirroring's rounded phone corners included), brightens while an action runs, ripples where a tap lands, and sweeps a band of light down the window while the screen is being read. A small capsule above the window says what is happening (`51job  Tapping “搜索”`). Pick the look in the menu bar under **Glow Style** (Violet, Sapphire, Frost, Mint); pause is always amber. Preview it with `mirror-use hud-demo [--theme violet] [--screen NAME]`.
   - The overlay stacks itself directly above the target window (other apps' windows still cover it), follows the window when it moves, is click-through and non-activating, stays out of screenshots and OCR, and draws nothing once faded out (0% GPU at rest).
@@ -71,57 +72,111 @@ Antigravity / Claude Code / Claude Desktop / CLI
 
 ## Requirements
 
-- macOS 14.0+ (Apple Silicon recommended for Neural Engine OCR speed)
+- macOS 14.0+ on Apple Silicon (text recognition runs on the Neural Engine)
 - Xcode Command Line Tools (`swift` 5.10+)
-- macOS **iPhone Mirroring** paired and running
-- **Accessibility** + **Screen Recording** permissions granted either to your IDE/Terminal (works immediately in auto-direct mode) or once to `~/Applications/MirrorUse.app` (shared across every client)
+- For iPhone apps: macOS **iPhone Mirroring** set up with your iPhone
+- For Mac apps: the app installed and running (iOS apps "Designed for iPhone/iPad" work too)
 
 ---
 
-## Quick Start
+## Getting Started
+
+### 1. Install
 
 ```bash
-git clone <repo-url> iphone-mirror-use
+git clone https://github.com/LeiZiKang/iphone-mirror-use.git
 cd iphone-mirror-use
-
-# Run unit tests
-swift test
-
-# Build release binary, package ~/Applications/MirrorUse.app, and symlink ~/.local/bin/mirror-use
 ./scripts/build-app.sh
+```
 
-# Verify permissions and iPhone Mirroring window detection
+This builds the tool, installs `~/Applications/MirrorUse.app` and links the command `~/.local/bin/mirror-use` (add `~/.local/bin` to your `PATH` if it isn't). MirrorUse appears in the Dock.
+
+### 2. Grant permissions (once)
+
+Open the MirrorUse window (click its Dock icon, or run `mirror-use window`). It lists **Accessibility** and **Screen & System Audio Recording**; click **Open Settings** next to each one that isn't granted and turn MirrorUse on. If MirrorUse isn't in the list, click **+** and pick it, or use **Show MirrorUse in Finder** and drag it in. Click **Restart MirrorUse** if Screen Recording still shows as missing.
+
+Permissions survive rebuilds as long as the app is signed with the same certificate. `build-app.sh` picks your `Apple Development` certificate automatically (or set `MIRROR_USE_SIGN_ID`). An ad-hoc signed build loses them on every rebuild.
+
+### 3. Verify
+
+```bash
 mirror-use doctor
 ```
 
-> **Tip for persistent macOS permissions**: `scripts/build-app.sh` automatically signs `MirrorUse.app` with your local `Apple Development` certificate (or `MIRROR_USE_SIGN_ID="..."`) when available so macOS TCC permissions persist across rebuilds.
+You should see your build stamp (`build <commit> <date>`), `Execution mode : daemon`, and all three permissions `GRANTED`.
 
----
+### 4. Choose which apps agents may operate
 
-## Connecting to AI Agents (MCP)
-
-### Claude Code
+iPhone Mirroring is registered by default. Agents can only touch apps in `~/.config/iphone-mirror-use/apps.json`, so add each Mac app you want automated:
 
 ```bash
-claude mcp add iphone-mirror-use -- ~/.local/bin/mirror-use mcp
+mirror-use app discover                       # running windows you could add, with their bundle ids
+mirror-use app add notes --name "Notes" --bundle com.apple.Notes --kind macos_app
+mirror-use app add myapp --name "My iOS App" --bundle com.example.myapp --kind ios_on_mac
+mirror-use app list
 ```
 
-### Antigravity / Claude Desktop / Cursor (`mcp_config.json`)
+No code change or new release is needed. Every command takes `--app <id>` (MCP tools take `app`).
+
+### 5. Connect your agent (MCP)
+
+```bash
+claude mcp add iphone-mirror-use -- ~/.local/bin/mirror-use mcp     # Claude Code
+```
+
+Codex (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.iphone-mirror-use]
+command = "/Users/<you>/.local/bin/mirror-use"
+args = ["mcp"]
+```
+
+Gemini CLI (`~/.gemini/settings.json`), Antigravity, Claude Desktop, Cursor (`mcp_config.json`):
 
 ```json
 {
   "mcpServers": {
-    "iphone-mirror-use": {
-      "command": "/Users/<you>/.local/bin/mirror-use",
-      "args": ["mcp"]
-    }
+    "iphone-mirror-use": { "command": "/Users/<you>/.local/bin/mirror-use", "args": ["mcp"] }
   }
 }
 ```
 
-### Agent Skill
+Agents without MCP can run the same commands in a shell. Either way, have the agent read `mirror-use skill` first: it prints the usage guide that matches the installed build. The same guide ships as an agent skill in [`skills/iphone-mirror-use/SKILL.md`](./skills/iphone-mirror-use/SKILL.md).
 
-An agent skill is included at [`skills/iphone-mirror-use/SKILL.md`](./skills/iphone-mirror-use/SKILL.md). Agents can also run `mirror-use skill` at any time to print the version-matched usage guide.
+---
+
+## Reading Results
+
+- **Snapshots** list text with refs (`@5`) and positions. In Mac apps they also list Accessibility controls tagged `<button>`, `<tab>` or `<input>`, including icon buttons and faint placeholders text recognition misses; an icon button with no name shows as `"icon" <button>` (a back arrow, for example). Lines cut in half by a list edge or a bar are left out, and dark screens are read too.
+- **Taps** on Mac apps press the control through Accessibility (`deliveryMethod: AXPress`), so they work on any display and while other windows cover the app. When you target text (`@ref` or `text=`), only a control whose name matches it is pressed, never a hidden one behind a pinned header. Long presses, double taps and iPhone Mirroring use mouse events.
+- **`--settle`** waits for the screen to stop changing, and when the new screen is still blank or loading it waits up to 1.5 s more, so `--observe snapshot` returns the page you went to.
+- **`text=` targets** prefer an exact match, then a control, then text that contains it. Use `text="exact"` or `occurrence` to pick between matches. If the screen changed since the snapshot, an `@ref` is found again by its text, or the command fails and asks for a new snapshot.
+- **`WARNING:`** in a receipt means the action may not have worked: the screen didn't change after `--settle`, or typed text isn't visible afterwards. Check the screen before going on.
+- `focusStolen` and `cursorMoved` should stay `false`. On iPhone Mirroring, `scroll` briefly brings the window forward (Apple ignores background scrolling) and restores everything. If it can't (another app holds focus), it sends nothing and returns an error instead of a false `ok`.
+- **`--clear`** on iPhone deletes the field's text character by character wherever the tap left the cursor.
+- **`batch`** needs only `actions`; a malformed request names the missing or wrong field.
+- CLI output is a one-line receipt (plus the screen text with `--observe snapshot`). Add `--json` for the full structure.
+
+## Updating
+
+```bash
+git pull
+./scripts/build-app.sh
+```
+
+Agents keep working: the background app and every connected MCP server switch to the new build on their own. `mirror-use --version`, `mirror-use doctor` and the `build` field of `mirror_status` show which build is running.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| A permission shows as missing | Open the MirrorUse window and use **Open Settings**; after granting Screen Recording, click **Restart MirrorUse**. |
+| `state=in_use` on iPhone Mirroring | Lock the iPhone; mirroring pauses while the phone is in use. |
+| `App '<id>' is not running` | Open the app (it can stay in the background), or check its id with `mirror-use app list`. |
+| Can't see MirrorUse in the menu bar | macOS hides menu bar icons that don't fit. Switch to **Dock** in the MirrorUse window. |
+| iPhone `scroll` fails with "could not be brought to the front" | Another app (often a full-screen game) kept focus. Tap visible items instead, or leave full screen and retry. |
+| An agent seems to run old code | Compare `mirror-use --version` with `git log -1`; rerun `./scripts/build-app.sh`. |
 
 ---
 
@@ -140,34 +195,43 @@ An agent skill is included at [`skills/iphone-mirror-use/SKILL.md`](./skills/iph
 ## CLI Examples
 
 ```bash
-# Fast text-first snapshot (~350ms, ~250 tokens)
+# Text-first snapshot (~0.3-0.8 s): refs, positions, controls
 mirror-use snapshot
+mirror-use --app notes snapshot
 
-# Snapshot + Set-of-Mark annotated screenshot
+# Snapshot plus an annotated screenshot
 mirror-use snapshot --with-screenshot /tmp/snap.jpg --annotate
 
-# Background click using @ref or visible text (zero focus steal, zero cursor move)
+# Tap by ref, visible text or coordinates; wait for the screen to settle and read it again
 mirror-use click @4 --settle --observe snapshot
-mirror-use click "text=Messages" --observe snapshot
+mirror-use click "text=Messages" --settle --observe snapshot
+mirror-use click --x 120 --y 300
 
-# Atomic fill with Chinese/English Unicode (zero clipboard touch!)
+# Tap a field, clear it, type Chinese or English (no clipboard), press Return
 mirror-use fill --target @2 --text "全栈工程师" --clear --enter --settle --observe snapshot
 
-# Background Spotlight + typing + Escape in one batch
+# Several steps in one call
 mirror-use batch --json '{
   "actions": [
-    {"op": "key", "key": "spotlight"},
-    {"op": "wait", "ms": 450},
+    {"op": "click", "target": "text=Search"},
     {"op": "type", "text": "Notes", "pressEnter": true}
   ],
   "observe": "snapshot"
 }'
 
-# Experience Packs (Playbooks)
+# Full JSON instead of the short receipt
+mirror-use click @4 --observe snapshot --json
+
+# Experience Packs (app know-how agents share)
 mirror-use pack list --match
 mirror-use pack get ios-system
 mirror-use pack run ios-system open_app_via_spotlight --param app_name=Notes
-mirror-use pack learn my-job-app "Wait 3s for autocomplete dropdown after typing company name" --hint "Search"
+mirror-use pack learn my-app "Results take ~2 s to appear after typing" --hint "Search"
+
+# The MirrorUse window, permissions and build
+mirror-use window
+mirror-use permissions
+mirror-use --version
 ```
 
 ---

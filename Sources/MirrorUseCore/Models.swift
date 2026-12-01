@@ -4,6 +4,16 @@ public enum MirrorUseVersion {
     public static let current = "0.2.0"
     public static let bundleIdentifier = "com.apple.ScreenContinuity"
     public static let hostBundleIdentifier = "io.github.leizikang.iphonemirroruse"
+
+    /// "<commit> <date>" written by scripts/build-app.sh into the installed app, or "dev build".
+    public static var buildStamp: String {
+        // The real executable path (the shell may have found us through ~/.local/bin by bare name).
+        guard let exe = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return "dev build" }
+        let plist = exe.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Info.plist")
+        guard let dict = NSDictionary(contentsOf: plist), let stamp = dict["CFBundleVersion"] as? String,
+              !stamp.isEmpty, stamp != "__BUILD_STAMP__" else { return "dev build" }
+        return stamp
+    }
 }
 
 public struct RectDTO: Codable, Equatable, Sendable {
@@ -104,6 +114,8 @@ public struct StatusRequest: Codable, Sendable {
 
 public struct StatusResponse: Codable, Sendable {
     public let version: String
+    /// Which build answered ("<commit> <date>" from scripts/build-app.sh), so agents can confirm it is current.
+    public var build: String? = MirrorUseVersion.buildStamp
     public let mode: String
     public let appId: String
     public let appName: String
@@ -542,6 +554,9 @@ public struct TypeRequest: Codable, Sendable {
     public var settle: Bool
     public var observe: ObserveMode
     public var screenshotOptions: ScreenshotOptions?
+    /// iPhone only: length of the text already in the field (when the agent targeted it), so
+    /// `clearFirst` knows how many characters to delete.
+    public var clearLength: Int?
 
     public init(
         app: String? = nil,
@@ -552,8 +567,10 @@ public struct TypeRequest: Codable, Sendable {
         waitAfterMs: Int = 0,
         settle: Bool = false,
         observe: ObserveMode = .none,
-        screenshotOptions: ScreenshotOptions? = nil
+        screenshotOptions: ScreenshotOptions? = nil,
+        clearLength: Int? = nil
     ) {
+        self.clearLength = clearLength
         self.app = app
         self.text = text
         self.pressEnter = pressEnter
@@ -736,6 +753,18 @@ public struct BatchRequest: Codable, Sendable {
     public var observe: ObserveMode
     public var screenshotOptions: ScreenshotOptions?
 
+    private enum CodingKeys: String, CodingKey { case app, actions, settleAfter, observe, screenshotOptions }
+
+    /// Only `actions` is required; the rest have the same defaults as the initializer.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        app = try c.decodeIfPresent(String.self, forKey: .app)
+        actions = try c.decode([BatchStep].self, forKey: .actions)
+        settleAfter = try c.decodeIfPresent(Bool.self, forKey: .settleAfter) ?? true
+        observe = try c.decodeIfPresent(ObserveMode.self, forKey: .observe) ?? .snapshot
+        screenshotOptions = try c.decodeIfPresent(ScreenshotOptions.self, forKey: .screenshotOptions)
+    }
+
     public init(
         app: String? = nil,
         actions: [BatchStep],
@@ -852,5 +881,28 @@ public struct DaemonResponse: Codable, Sendable {
         self.ok = ok
         self.resultJSON = resultJSON
         self.error = error
+    }
+}
+
+/// Error text an agent can act on. A `DecodingError` names the missing or wrong field instead of
+/// Foundation's "The data couldn't be read because it is missing."
+public func readableError(_ error: Error) -> String {
+    guard let e = error as? DecodingError else { return error.localizedDescription }
+    func path(_ keys: [CodingKey]) -> String {
+        let p = keys.map { $0.intValue.map { "[\($0)]" } ?? ".\($0.stringValue)" }.joined()
+        return p.hasPrefix(".") ? String(p.dropFirst()) : (p.isEmpty ? "(top level)" : p)
+    }
+    let example = #" Example batch: {"actions":[{"op":"click","target":"@3"},{"op":"type","text":"hi","pressEnter":true}],"observe":"snapshot"}"#
+    switch e {
+    case .keyNotFound(let key, let ctx):
+        return "Invalid request: missing field \"\(key.stringValue)\" at \(path(ctx.codingPath + [key]))." + example
+    case .typeMismatch(let type, let ctx):
+        return "Invalid request: \(path(ctx.codingPath)) should be \(type)." + example
+    case .valueNotFound(let type, let ctx):
+        return "Invalid request: \(path(ctx.codingPath)) is null, expected \(type)." + example
+    case .dataCorrupted(let ctx):
+        return "Invalid request at \(path(ctx.codingPath)): \(ctx.debugDescription)" + example
+    @unknown default:
+        return error.localizedDescription
     }
 }

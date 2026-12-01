@@ -124,6 +124,25 @@ public enum BackgroundInput {
 
     // MARK: - Click / Double-Click / Long Press (100% Background, Zero Cursor Move)
 
+    /// Plain single tap on an iOS-on-Mac or Mac app through Accessibility "press". Some UIKit apps ignore
+    /// synthetic mouse events on their controls (tabs, cards, back buttons) while a press always lands,
+    /// on any display and while the window is covered. Returns nil when no pressable control is there.
+    public static func pressViaAccessibility(window: MirrorWindowInfo, request: ClickRequest, expectedLabel: String? = nil) throws -> ActionReceipt? {
+        guard let rx = request.x, let ry = request.y else { return nil }
+        let resolved = try WindowLocator.resolvePoint(x: rx, y: ry, normalized: request.normalized, window: window)
+        guard let target = AccessibilitySnapshot.pressableElement(at: resolved.local, in: window, expectedLabel: expectedLabel) else { return nil }
+        var pressed = false
+        let receipt = try withGuard(
+            action: "click",
+            detail: String(format: "local=(%.1f, %.1f) pressed %@%@", resolved.local.x, resolved.local.y, target.role,
+                           target.label.map { " \"\($0.split(whereSeparator: \.isNewline).joined(separator: " / ").prefix(50))\"" } ?? ""),
+            deliveryMethod: "AXPress"
+        ) {
+            pressed = AXUIElementPerformAction(target.element, kAXPressAction as CFString) == .success
+        }
+        return pressed ? receipt : nil
+    }
+
     public static func click(window: MirrorWindowInfo, request: ClickRequest) throws -> ActionReceipt {
         guard let rx = request.x, let ry = request.y else {
             throw MirrorUseError.invalidArgument("BackgroundInput.click requires concrete x and y coordinates.")
@@ -448,19 +467,58 @@ public enum BackgroundInput {
         let savedCursor = WindowLocator.currentCursorLocation() ?? resolved.screen
         let wasFrontmost = (prevApp?.processIdentifier == window.pid)
 
+        let src = CGEventSource(stateID: .hidSystemState)
+        func movePointer(to point: CGPoint) {
+            // A full-screen game can detach the mouse from the pointer, so a posted mouseMoved alone may
+            // not move it; warping always does.
+            CGWarpMouseCursorPosition(point)
+            CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+        }
+        func restore() {
+            movePointer(to: savedCursor)
+            if !wasFrontmost, let prev = prevApp {
+                func prevFront() -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == prev.processIdentifier }
+                prev.activate(options: [])
+                var waited = 0
+                while !prevFront() && waited < 10 { usleep(15_000); waited += 1 }
+                if !prevFront() {
+                    // A background process's activate() can be refused (cooperative activation); the
+                    // Accessibility attribute gives focus back reliably.
+                    AXUIElementSetAttributeValue(AXUIElementCreateApplication(prev.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                    waited = 0
+                    while !prevFront() && waited < 20 { usleep(15_000); waited += 1 }
+                }
+                ensureBackgroundActivated(window: window)
+            }
+        }
+        func isFront() -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid }
+
         if !wasFrontmost, let mirrorApp = NSRunningApplication(processIdentifier: window.pid) {
             mirrorApp.activate(options: [])
             var waited = 0
-            while NSWorkspace.shared.frontmostApplication?.processIdentifier != window.pid && waited < 12 {
-                usleep(15_000)
-                waited += 1
+            while !isFront() && waited < 12 { usleep(15_000); waited += 1 }
+            if !isFront() {
+                // Activation requests can be refused while another app (a full-screen game) holds focus;
+                // Accessibility's AXFrontmost is honored more reliably.
+                AXUIElementSetAttributeValue(AXUIElementCreateApplication(window.pid), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                waited = 0
+                while !isFront() && waited < 20 { usleep(15_000); waited += 1 }
             }
             usleep(25_000)
         }
 
-        let src = CGEventSource(stateID: .hidSystemState)
-        CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: resolved.screen, mouseButton: .left)?.post(tap: .cghidEventTap)
+        movePointer(to: resolved.screen)
         usleep(35_000)
+        let winRect = CGRect(x: window.frame.x, y: window.frame.y, width: window.frame.width, height: window.frame.height)
+        let pointerInside = WindowLocator.currentCursorLocation().map { winRect.insetBy(dx: -1, dy: -1).contains($0) } ?? false
+        guard isFront(), pointerInside else {
+            restore()
+            throw MirrorUseError.inputFailed(
+                "Could not scroll: iPhone Mirroring " + (isFront() ? "is in front but the pointer could not be placed over it" : "could not be brought to the front")
+                    + " (another app, such as a full-screen game, kept focus). iPhone Mirroring ignores background scrolling, "
+                    + "so nothing was sent. Tap what is visible instead, or ask the person to leave full screen and try again."
+            )
+        }
 
         for i in 0..<steps {
             guard let ev = CGEvent(
@@ -477,18 +535,14 @@ public enum BackgroundInput {
                 let phase: Int64 = (steps == 1 || i == 0) ? 1 : (i == steps - 1 ? 4 : 2)
                 ev.setIntegerValueField(fieldScrollPhase, value: phase)
             }
+            ev.location = resolved.screen
             ev.post(tap: .cghidEventTap)
             usleep(delayUs)
         }
 
         usleep(35_000)
-        CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: savedCursor, mouseButton: .left)?.post(tap: .cghidEventTap)
-        if !wasFrontmost, let prev = prevApp {
-            prev.activate(options: [])
-            usleep(45_000)
-            // Re-arm background postToPid routing immediately so subsequent clicks/typing work silently.
-            ensureBackgroundActivated(window: window)
-        }
+        // Put the pointer and the previous app back; re-arm background routing for later clicks/typing.
+        restore()
 
         let frontAfter = WindowLocator.frontmostAppName()
         let cursorAfter = WindowLocator.currentCursorLocation()
@@ -551,11 +605,20 @@ public enum BackgroundInput {
             ensureBackgroundActivated(window: window)
             if request.clearFirst {
                 // Neither the Edit menu's Select All nor Cmd+A reaches iOS text fields (with a Chinese
-                // keyboard on the phone, Cmd+A even starts pinyin input). Cmd+Delete deletes to the start
-                // of the line on iOS hardware keyboards; repeat it for multi-line fields.
-                for _ in 0..<3 {
-                    try sendNSEventKey(window: window, keyCode: 51, characters: "\u{7f}", modifiers: [.command])
-                    usleep(40_000)
+                // keyboard on the phone, Cmd+A even starts pinyin input). On the phone Cmd+Delete deletes
+                // only a word, Cmd+arrows don't move the caret and Shift+Cmd+Up doesn't select, while
+                // plain Delete and Forward Delete work one character at a time. The tap that focused the
+                // field may have put the caret anywhere, so delete forward, then backward, as many times as
+                // there can be characters (both do nothing in an empty field).
+                let deletes = min(max((request.clearLength ?? 30) + 6, 12), 120)
+                let forwardDelete = String(UnicodeScalar(NSDeleteFunctionKey)!)
+                for _ in 0..<deletes {
+                    try sendNSEventKey(window: window, keyCode: 117, characters: forwardDelete, modifiers: [.function])
+                    usleep(10_000)
+                }
+                for _ in 0..<deletes {
+                    try sendNSEventKey(window: window, keyCode: 51, characters: "\u{7f}", modifiers: [])
+                    usleep(10_000)
                 }
             }
 

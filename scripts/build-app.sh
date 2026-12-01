@@ -51,7 +51,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
   <key>CFBundleShortVersionString</key>
   <string>0.2.0</string>
   <key>CFBundleVersion</key>
-  <string>2</string>
+  <string>__BUILD_STAMP__</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>LSUIElement</key>
@@ -61,6 +61,12 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+# Stamp the build so `mirror-use --version` / `doctor` show exactly which code is installed.
+BUILD_COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+if [[ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then BUILD_COMMIT="${BUILD_COMMIT}+changes"; fi
+BUILD_STAMP="${BUILD_COMMIT} $(date '+%Y-%m-%d %H:%M')"
+/usr/bin/sed -i '' "s|__BUILD_STAMP__|${BUILD_STAMP}|" "$APP_DIR/Contents/Info.plist"
 
 SIGN_ID="${MIRROR_USE_SIGN_ID:-}"
 if [[ -z "$SIGN_ID" ]]; then

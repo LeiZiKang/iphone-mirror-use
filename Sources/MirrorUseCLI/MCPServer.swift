@@ -17,8 +17,17 @@ final class MCPServer {
         let executor = self.executor
         DispatchQueue.global(qos: .userInitiated).async { executor.warmUp() } // never delay `initialize`
         let decoder = JSONDecoder()
-        let input = StdinLines()
         let binary = BinaryWatcher()
+        // While waiting for the next request (nothing read yet), swap to a newer build at once, so even
+        // the first request after an update is served by the new code. Unread bytes stay in the pipe.
+        let input = StdinLines(onIdle: {
+            if binary.changed() {
+                fputs("[mirror-use mcp] new build detected while idle, reloading\n", stderr)
+                setenv("MIRROR_USE_MCP_RELOADED", "1", 1)
+                binary.reexec()
+                unsetenv("MIRROR_USE_MCP_RELOADED")
+            }
+        })
         if ProcessInfo.processInfo.environment["MIRROR_USE_MCP_RELOADED"] != nil {
             unsetenv("MIRROR_USE_MCP_RELOADED")
             // Tell the client the (possibly new) tool list should be fetched again.
@@ -395,7 +404,7 @@ final class MCPServer {
                 return errorResult("Unknown tool: \(name)")
             }
         } catch {
-            return errorResult(error.localizedDescription)
+            return errorResult(readableError(error))
         }
     }
 
@@ -568,7 +577,7 @@ final class MCPServer {
     static let toolDefinitions: [[String: Any]] = {
         let appProp: [String: Any] = [
             "type": "string",
-            "description": "Target app ID or alias from ~/.config/iphone-mirror-use/apps.json (default: 'iphone-mirroring'; e.g. 'boss', 'liepin', 'maimai', 'zhilian').",
+            "description": "Target app: an id or alias registered in ~/.config/iphone-mirror-use/apps.json (default 'iphone-mirroring'). Call mirror_apps to list them; any running Mac or iOS-on-Mac app can be added with mirror_apps(action: 'discover'), then mirror_apps(action: 'add').",
         ]
         var base: [[String: Any]] = [
         [
@@ -578,7 +587,7 @@ final class MCPServer {
                 "type": "object",
                 "properties": [
                     "action": ["type": "string", "enum": ["list", "discover", "add", "remove"], "description": "Default 'list'."],
-                    "id": ["type": "string", "description": "Short app ID for add/remove (e.g. 'boss', 'liepin')."],
+                    "id": ["type": "string", "description": "Short app ID for add/remove (e.g. 'notes', 'wechat')."],
                     "name": ["type": "string", "description": "Display name for add."],
                     "bundleId": ["type": "string", "description": "macOS Bundle ID for add."],
                     "aliases": ["type": "array", "items": ["type": "string"]],
@@ -595,7 +604,7 @@ final class MCPServer {
         ],
         [
             "name": "mirror_snapshot",
-            "description": "FAST text-first screen snapshot (inspired by ego-lite). Runs native Apple Vision OCR (~120ms) and returns structured top_bar/content/bottom_bar text with clickable @1..@N refs and logical coordinates. Set withScreenshot=true to also receive a Set-of-Mark annotated image.",
+            "description": "FAST text-first screen snapshot of the target app. Runs native Apple Vision OCR (~300ms; Mac / iOS-on-Mac apps also list Accessibility controls as <button>/<tab>/<input>) and returns structured top_bar/content/bottom_bar text with clickable @1..@N refs and logical coordinates. Set withScreenshot=true to also receive a Set-of-Mark annotated image.",
             "inputSchema": [
                 "type": "object",
                 "properties": [
@@ -610,7 +619,7 @@ final class MCPServer {
         ],
         [
             "name": "mirror_screenshot",
-            "description": "Capture a silent background screenshot of iPhone Mirroring (even when covered by other windows). Supports Retina zoom via crop=[x1,y1,x2,y2], coordinate grid overlay, and Set-of-Mark @ref badges.",
+            "description": "Capture a silent background screenshot of the target app's window (even when covered by other windows). Supports Retina zoom via crop=[x1,y1,x2,y2], coordinate grid overlay, and Set-of-Mark @ref badges.",
             "inputSchema": [
                 "type": "object",
                 "properties": [
@@ -627,14 +636,14 @@ final class MCPServer {
         ],
         [
             "name": "mirror_click",
-            "description": "Tap or long-press iPhone Mirroring in the background without moving the real mouse cursor or stealing focus. Target either a snapshot ref ('@5'), visible text ('text=Send'), or logical coordinates (x, y).",
+            "description": "Tap or long-press in the target app's window in the background without moving the real mouse cursor or stealing focus. On Mac / iOS-on-Mac apps a plain tap presses the control through Accessibility. Target either a snapshot ref ('@5'), visible text ('text=Send'), or logical coordinates (x, y).",
             "inputSchema": [
                 "type": "object",
                 "properties": [
                     "target": ["type": "string", "description": "Snapshot ref (e.g. '@5') or text selector (e.g. 'text=Messages')."],
                     "occurrence": ["type": "integer", "description": "0-based match index when using text=... (default 0)."],
-                    "x": ["type": "number", "description": "Logical X coordinate inside iPhone Mirroring window."],
-                    "y": ["type": "number", "description": "Logical Y coordinate inside iPhone Mirroring window (keep < safeMaxY to avoid iOS Home gesture)."],
+                    "x": ["type": "number", "description": "Logical X coordinate inside the target window."],
+                    "y": ["type": "number", "description": "Logical Y coordinate inside the target window (on iPhone Mirroring keep it below safeMaxY to avoid the iOS Home gesture)."],
                     "normalized": ["type": "boolean", "description": "Interpret x/y as [0..1] ratios instead of logical points (default false)."],
                     "clicks": ["type": "integer", "description": "1 for single tap, 2 for double tap (default 1)."],
                     "holdMs": ["type": "integer", "description": "Hold duration in ms (40 for tap, >=600 for long press)."],
@@ -646,7 +655,7 @@ final class MCPServer {
         ],
         [
             "name": "mirror_fill",
-            "description": "Atomic fast input: click target (@ref, text=..., or x/y) to focus an iOS text field, optionally clear it, type UTF-8 text (English, Chinese, emoji) silently in the background without touching clipboard or focus, optionally press Enter, settle, and return the new snapshot.",
+            "description": "Atomic fast input: click target (@ref, text=..., or x/y) to focus a text field, optionally clear it, type UTF-8 text (English, Chinese, emoji) silently in the background without touching clipboard or focus, optionally press Enter, settle, and return the new snapshot.",
             "inputSchema": [
                 "type": "object",
                 "required": ["text"],
@@ -666,7 +675,7 @@ final class MCPServer {
         ],
         [
             "name": "mirror_type",
-            "description": "Type Unicode text (ASCII, Chinese, emoji) into the currently focused iPhone field silently in the background via private CGEvent Unicode delivery (zero focus steal, zero clipboard touch).",
+            "description": "Type Unicode text (ASCII, Chinese, emoji) into the focused text field of the target app, silently in the background (no clipboard, no focus change). Mac / iOS-on-Mac apps get the text through Accessibility and it is read back to confirm.",
             "inputSchema": [
                 "type": "object",
                 "required": ["text"],
@@ -682,7 +691,7 @@ final class MCPServer {
         ],
         [
             "name": "mirror_key",
-            "description": "Send a key or iPhone Mirroring shortcut silently in the background. Supports 'home' (Cmd+1), 'app_switcher' (Cmd+2), 'spotlight' (Cmd+3), 'return', 'delete', 'escape', 'tab', arrows, and modifier combos like 'cmd+a'.",
+            "description": "Send a key, or an iPhone Mirroring shortcut, silently in the background. Supports 'home' (Cmd+1), 'app_switcher' (Cmd+2), 'spotlight' (Cmd+3), 'return', 'delete', 'escape', 'tab', arrows, and modifier combos like 'cmd+a'.",
             "inputSchema": [
                 "type": "object",
                 "required": ["key"],
@@ -696,7 +705,7 @@ final class MCPServer {
         ],
         [
             "name": "mirror_scroll",
-            "description": "Scroll inside iPhone Mirroring in the background without moving the real cursor or stealing focus.",
+            "description": "Scroll inside the target app. Mac / iOS-on-Mac apps scroll fully in the background; iPhone Mirroring briefly comes forward (Apple ignores background scrolling) and everything is restored.",
             "inputSchema": [
                 "type": "object",
                 "properties": [
@@ -734,7 +743,7 @@ final class MCPServer {
         ],
         [
             "name": "mirror_ocr",
-            "description": "Run Apple Vision OCR on iPhone Mirroring (or a cropped sub-region) to find text and exact logical bounding boxes/centers.",
+            "description": "Run Apple Vision OCR on the target window (or a cropped sub-region) to find text and exact logical bounding boxes/centers.",
             "inputSchema": [
                 "type": "object",
                 "properties": [
@@ -814,7 +823,7 @@ final class MCPServer {
                 "type": "object",
                 "required": ["id"],
                 "properties": [
-                    "id": ["type": "string", "description": "Pack ID (e.g. 'ios-system', '51job-cn')."],
+                    "id": ["type": "string", "description": "Pack ID (e.g. 'ios-system')."],
                 ],
             ],
         ],
@@ -899,6 +908,12 @@ final class MCPServer {
 final class StdinLines {
     private var buffer = Data()
     private var eof = false
+    private let onIdle: () -> Void
+
+    /// `onIdle` runs about once a second while no request is pending and nothing is buffered.
+    init(onIdle: @escaping () -> Void = {}) {
+        self.onIdle = onIdle
+    }
 
     /// True when no unread bytes (not even a partial line) are buffered.
     var isEmpty: Bool { buffer.isEmpty }
@@ -914,6 +929,12 @@ final class StdinLines {
                 guard !buffer.isEmpty else { return nil }
                 defer { buffer.removeAll() }
                 return String(decoding: buffer, as: UTF8.self)
+            }
+            if buffer.isEmpty {
+                var pfd = pollfd(fd: 0, events: Int16(POLLIN), revents: 0)
+                let ready = poll(&pfd, 1, 1_000)
+                if ready == 0 { onIdle(); continue }
+                if ready < 0 && errno == EINTR { continue }
             }
             var chunk = [UInt8](repeating: 0, count: 65_536)
             let n = read(0, &chunk, chunk.count)

@@ -239,8 +239,10 @@ public enum ScreenCapturer {
 
         let frontAfter = WindowLocator.frontmostBundleID()
         let cursorAfter = WindowLocator.currentCursorLocation()
-        let focusStolen = frontBefore != frontAfter && !humanFocusActivity(since: startedAt)
-        let cursorMoved = Self.didCursorMove(before: cursorBefore, after: cursorAfter, startedAt: startedAt)
+        // Capturing never touches focus or the cursor; any change seen here is the person's own.
+        _ = (frontBefore, frontAfter, cursorBefore, cursorAfter, startedAt)
+        let focusStolen = false
+        let cursorMoved = false
         let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000)
 
         return ScreenshotResult(

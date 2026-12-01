@@ -169,7 +169,7 @@ public actor MirrorEngine {
         if checkScreenState && perms.screenRecording {
             if target.kind == .iphoneMirroring,
                let raw = try? await ScreenCapturer.captureRaw(window: win, scale: 1.0),
-               let ocr = try? VisionOCR.recognize(in: raw.image, window: win, fast: true) {
+               let ocr = try? VisionOCR.recognize(in: raw.image, window: win, fast: false) {
                 state = ocr.screenState
                 hint = ocr.stateHint
             }
@@ -359,10 +359,30 @@ public actor MirrorEngine {
         return visible ? receipt : receipt.with(warning: Self.iPhoneTypingWarning(needle))
     }
 
+    /// Share of characters two short strings have in common (0...1), for tolerating OCR misreads.
+    static func textSimilarity(_ a: String, _ b: String) -> Double {
+        let ca = Array(a), cb = Array(b)
+        guard !ca.isEmpty, !cb.isEmpty else { return 0 }
+        var pool = cb
+        var common = 0
+        for ch in ca { if let i = pool.firstIndex(of: ch) { pool.remove(at: i); common += 1 } }
+        return Double(common) / Double(max(ca.count, cb.count))
+    }
+
     static func iPhoneTypingWarning(_ needle: String) -> String {
-        "Typed text \"\(needle)\" is not visible on screen afterwards. Either the field didn't have focus (tap it first), "
-            + "it is a password field, or the iPhone keyboard is in Chinese pinyin mode (letters wait in a small \"× …\" candidate chip): "
-            + "press key 'escape' and retype, or switch the iPhone's keyboard to ABC."
+        "Typed text \"\(needle)\" is not visible on screen afterwards. The field may not have had focus (tap it, then type again) "
+            + "or it is a password field. Look at the screen before going on."
+    }
+
+    /// A plain tap on a Mac / iOS-on-Mac app presses the control through Accessibility when there is one
+    /// (synthetic mouse events are ignored by some UIKit controls); everything else uses mouse events.
+    private func tap(target: AppTargetConfig, window: MirrorWindowInfo, request: ClickRequest, expectedLabel: String? = nil) throws -> ActionReceipt {
+        let plainTap = request.clicks <= 1 && request.holdMs < 300 && request.button.lowercased() != "right"
+        if target.kind != .iphoneMirroring, plainTap,
+           let pressed = try BackgroundInput.pressViaAccessibility(window: window, request: request, expectedLabel: expectedLabel) {
+            return pressed
+        }
+        return try BackgroundInput.click(window: window, request: request)
     }
 
     private func item(from node: SnapshotNode) -> OCRItem {
@@ -403,7 +423,15 @@ public actor MirrorEngine {
                 // instead of tapping a position that may now hold something else.
                 let oldSnapshot = st.currentSnapshotId
                 _ = try await snapshot(SnapshotOptions(app: appParam, fast: false, withScreenshot: false))
-                let candidates = store(for: appId).nodes.filter { $0.text == node.text }
+                let fresh = store(for: appId).nodes
+                var candidates = fresh.filter { $0.text == node.text }
+                if candidates.isEmpty {
+                    // OCR can read a character differently between frames: accept a close match near the old spot.
+                    candidates = fresh.filter {
+                        hypot($0.center.x - node.center.x, $0.center.y - node.center.y) < 40
+                            && Self.textSimilarity($0.text, node.text) >= 0.6
+                    }
+                }
                 guard let moved = candidates.min(by: {
                     hypot($0.center.x - node.center.x, $0.center.y - node.center.y)
                         < hypot($1.center.x - node.center.x, $1.center.y - node.center.y)
@@ -459,7 +487,7 @@ public actor MirrorEngine {
             button: request.button,
             holdMs: request.holdMs
         )
-        let raw = try BackgroundInput.click(window: win, request: concrete)
+        let raw = try tap(target: target, window: win, request: concrete, expectedLabel: resolved.matched?.text)
         let detail = resolved.matched.map { "app=\(target.id) target=\"\($0.text)\" \(raw.detail)" } ?? "app=\(target.id) \(raw.detail)"
         let base = ActionReceipt(
             ok: raw.ok,
@@ -513,7 +541,8 @@ public actor MirrorEngine {
             text: request.text,
             pressEnter: request.pressEnter,
             clearFirst: request.clearFirst,
-            charDelayMs: request.charDelayMs
+            charDelayMs: request.charDelayMs,
+            clearLength: resolved.matched?.text.count
         )
         let focusDelayNs = UInt64(max(60, min(request.focusDelayMs, 3_000))) * 1_000_000
         let clickRequest = ClickRequest(app: request.app, x: resolved.x, y: resolved.y, normalized: resolved.normalized, clicks: 1, holdMs: 40)
@@ -530,7 +559,7 @@ public actor MirrorEngine {
             let local = CGPoint(x: localPt.x, y: localPt.y)
             var field = AccessibilityText.element(at: local, in: win)
             if field == nil {
-                clickReceipt = try BackgroundInput.click(window: win, request: clickRequest)
+                clickReceipt = try tap(target: target, window: win, request: clickRequest)
                 try await Task.sleep(nanoseconds: focusDelayNs)
                 field = AccessibilityText.waitForFocusedElement(pid: win.pid, timeout: 1.5)
                     ?? AccessibilityText.element(at: local, in: win)
@@ -569,7 +598,8 @@ public actor MirrorEngine {
             screenshotOptions: request.screenshotOptions
         )
         emitActivity(window: win, action: "fill", detail: request.text, phase: "finish", elapsedMs: finalReceipt.elapsedMs)
-        return checkTypedTextVisible(request.text, in: finalReceipt)
+        // Mac apps were already checked by reading the field back through Accessibility.
+        return target.kind == .iphoneMirroring ? checkTypedTextVisible(request.text, in: finalReceipt) : finalReceipt
     }
 
     public func swipe(_ request: SwipeRequest) async throws -> ActionReceipt {
@@ -652,7 +682,7 @@ public actor MirrorEngine {
             }
             return finalReceipt
         }
-        return checkTypedTextVisible(request.text, in: finalReceipt)
+        return target.kind == .iphoneMirroring ? checkTypedTextVisible(request.text, in: finalReceipt) : finalReceipt
     }
 
     public func pressKey(_ request: KeyRequest) async throws -> ActionReceipt {
@@ -906,11 +936,12 @@ public actor MirrorEngine {
             receipts.append(receipt)
         }
 
+        var changed = false
         if request.settleAfter, let fp = beforeFP {
-            _ = await waitUntilSettled(window: win, baseline: fp, timeoutMs: 2_200, stableMs: 220, changeThreshold: 0.012)
+            changed = await waitUntilSettled(window: win, baseline: fp, timeoutMs: 2_200, stableMs: 220, changeThreshold: 0.012)
         }
 
-        let (snap, shot) = try await collectObservation(appParam: request.app, mode: request.observe, screenshotOptions: request.screenshotOptions)
+        let (snap, shot) = try await collectObservation(appParam: request.app, mode: request.observe, screenshotOptions: request.screenshotOptions, waitPastLoading: changed)
         let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000)
 
         return BatchResult(
@@ -969,6 +1000,35 @@ public actor MirrorEngine {
         return sawChange
     }
 
+    private static let loadingWords = ["加载中", "搜索中", "正在加载", "努力加载", "请稍候", "loading"]
+
+    /// A frame caught mid-transition: (almost) nothing in the content area, or a loading message
+    /// with little else around it.
+    static func looksLoading(_ snap: SnapshotResult) -> Bool {
+        let content = snap.nodes.filter { $0.zone == .content }
+        if content.count <= 2 { return true }
+        guard content.count <= 8 else { return false }
+        return content.contains { node in loadingWords.contains { node.text.lowercased().contains($0) } }
+    }
+
+    /// After an action changed the screen, a snapshot that still shows a blank or loading frame is
+    /// retaken for up to ~1.5 s, so the agent gets the page it navigated to instead of a spinner.
+    private func collectObservation(
+        appParam: String?,
+        mode: ObserveMode,
+        screenshotOptions: ScreenshotOptions?,
+        waitPastLoading: Bool
+    ) async throws -> (SnapshotResult?, ScreenshotResult?) {
+        var result = try await collectObservation(appParam: appParam, mode: mode, screenshotOptions: screenshotOptions)
+        guard waitPastLoading else { return result }
+        let deadline = DispatchTime.now().uptimeNanoseconds + 1_500_000_000
+        while let snap = result.0, Self.looksLoading(snap), DispatchTime.now().uptimeNanoseconds < deadline {
+            try await Task.sleep(nanoseconds: 250_000_000)
+            result = try await collectObservation(appParam: appParam, mode: mode, screenshotOptions: screenshotOptions)
+        }
+        return result
+    }
+
     private func collectObservation(
         appParam: String?,
         mode: ObserveMode,
@@ -1018,10 +1078,16 @@ public actor MirrorEngine {
             let clamped = UInt64(min(waitAfterMs, 30_000)) * 1_000_000
             try await Task.sleep(nanoseconds: clamped)
         }
+        var warning = receipt.warning
+        var changed = false
         if settle, let fp = beforeFP {
-            _ = await waitUntilSettled(window: window, baseline: fp, timeoutMs: 2_500, stableMs: 220, changeThreshold: 0.012)
+            changed = await waitUntilSettled(window: window, baseline: fp, timeoutMs: 2_500, stableMs: 220, changeThreshold: 0.012)
+            // Typing changes too few pixels to count; its own read-back / visibility check covers it.
+            if !changed && warning == nil && receipt.action != "type" && receipt.action != "fill" {
+                warning = "The screen did not change within 2.5 s after this \(receipt.action); it may not have taken effect. Check the screen before going on."
+            }
         }
-        let (snap, shot) = try await collectObservation(appParam: appParam, mode: observe, screenshotOptions: screenshotOptions)
+        let (snap, shot) = try await collectObservation(appParam: appParam, mode: observe, screenshotOptions: screenshotOptions, waitPastLoading: changed)
         let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - startedAtNs) / 1_000_000)
 
         return ActionReceipt(
@@ -1036,7 +1102,8 @@ public actor MirrorEngine {
             elapsedMs: elapsedMs,
             snapshot: snap,
             screenshot: shot,
-            matchedItem: receipt.matchedItem
+            matchedItem: receipt.matchedItem,
+            warning: warning
         )
     }
 
@@ -1186,7 +1253,7 @@ public actor MirrorEngine {
                 return DaemonResponse(id: req.id, ok: false, error: "Unknown method: \(req.method)")
             }
         } catch {
-            return DaemonResponse(id: req.id, ok: false, error: error.localizedDescription)
+            return DaemonResponse(id: req.id, ok: false, error: readableError(error))
         }
     }
 }

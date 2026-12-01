@@ -37,6 +37,7 @@
   - 默认控制 **iPhone Mirroring**，同时支持用户在 `apps.json` 里自由添加任意 **Apple Silicon Mac 版 iOS App（如 BOSS直聘、猎聘、脉脉、智联招聘等）** 或其他 macOS App（参考 [`apps.example.json`](./apps.example.json)）。
   - 既是插件式多应用路由（所有 17 个 MCP 工具与 CLI 命令均支持 `app` / `--app` 参数），也是一层显式安全白名单——Agent 只能操作你放进 `apps.json` 的 App。
   - 每个 App 拥有独立的 `@1..@N` 快照引用表；Mac 版 iOS App 自动走 **100% 后台 `AXScroll`**（`AXScrollDownByPage` / `AXScrollUpByPage`），连滚动都完全不抢焦点、不动鼠标。
+- **新增 App 不用发版**：Agent 能操作哪些 App 是配置数据，不是代码。运行 `mirror-use app discover` 列出正在运行的窗口，再用 `mirror-use app add <id> --name "<名字>" --bundle <Bundle ID> --kind ios_on_mac|macos_app` 加入（Agent 也可以调用 `mirror_apps`）。点击、输入、滚动对任何 Mac 或 Mac 上的 iOS App 通用；某个 App 的经验写进经验包即可。
 - **Metal GPU 实时状态浮层 + 菜单栏急停开关（`MirrorUse.app`）**：
   - Agent 操作目标窗口时，**Metal 着色器**沿窗口真实轮廓（含 iPhone 镜像的圆角）画一圈柔和的光：动作进行中变亮，点击处出现涟漪，读屏时一道光带自上而下扫过；窗口上方的小胶囊显示当前动作（如 `51job  Tapping “搜索”`）。可在菜单栏 **Glow Style** 里切换 Violet / Sapphire / Frost / Mint，暂停时固定为琥珀色；用 `mirror-use hud-demo [--theme violet] [--screen 显示器名]` 预览。浮层紧贴在目标窗口之上（被其他窗口遮挡时同样被遮住），会跟随窗口移动，淡出后完全不再绘制。
   - 完全鼠标穿透（`ignoresMouseEvents = true`）、绝不抢焦点（`canBecomeKey = false`）、对截屏与 OCR 完全不可见（`sharingType = .none`），淡出空闲后渲染循环暂停，实测 **0.0% CPU 占用**。
@@ -47,82 +48,156 @@
 
 ---
 
-## 快速安装
+## 环境要求
 
-```bash
-git clone <repo-url> iphone-mirror-use
-cd iphone-mirror-use
-
-# 运行单元测试
-swift test
-
-# 编译 Release 版本、打包 ~/Applications/MirrorUse.app 并软链 ~/.local/bin/mirror-use
-./scripts/build-app.sh
-
-# 检查权限与 iPhone Mirroring 窗口状态
-mirror-use doctor
-```
-
-> **权限提示**：如果 Antigravity / Claude Code / 终端本身已授予「辅助功能」和「录屏」权限，工具会通过自动直连模式开箱即用；也可以一次性给 `~/Applications/MirrorUse.app` 授权，让本机所有 Agent 共享持久守护进程。`build-app.sh` 会自动检测本机 `Apple Development` 证书签名，后续重新编译不会让 TCC 权限失效。
+- Apple Silicon 的 macOS 14.0 及以上（文字识别跑在神经网络引擎上）
+- Xcode 命令行工具（`swift` 5.10+）
+- 操作 iPhone App：已设置好 macOS 的 **iPhone 镜像**
+- 操作 Mac App：App 已安装并在运行（"为 iPhone/iPad 设计"的 iOS App 也可以）
 
 ---
 
-## 接入 Antigravity / Claude Code（MCP）
+## 上手
 
-### Claude Code
+### 1. 安装
 
 ```bash
-claude mcp add iphone-mirror-use -- ~/.local/bin/mirror-use mcp
+git clone https://github.com/LeiZiKang/iphone-mirror-use.git
+cd iphone-mirror-use
+./scripts/build-app.sh
 ```
 
-### Antigravity / Claude Desktop / Cursor (`mcp_config.json`)
+会编译工具、安装 `~/Applications/MirrorUse.app`，并链接命令 `~/.local/bin/mirror-use`（`~/.local/bin` 不在 `PATH` 里的话请加上）。装好后 MirrorUse 出现在 Dock 里。
+
+### 2. 授权（只需一次）
+
+打开 MirrorUse 窗口（点 Dock 图标，或运行 `mirror-use window`）。窗口里列出「辅助功能」和「录屏与系统录音」两项，哪项没授权就点旁边的 **Open Settings**，在打开的设置页里把 MirrorUse 打开。列表里没有 MirrorUse 的话，点 **+** 选中它，或点 **Show MirrorUse in Finder** 把它拖进去。录屏授权后仍显示未授权，点 **Restart MirrorUse**。
+
+只要每次用同一个证书签名，重新编译不会丢权限。`build-app.sh` 会自动使用你的 `Apple Development` 证书（也可以设置 `MIRROR_USE_SIGN_ID`）；临时签名（ad-hoc）每次编译都会丢权限。
+
+### 3. 检查
+
+```bash
+mirror-use doctor
+```
+
+应当看到构建戳（`build <提交号> <时间>`）、`Execution mode : daemon`，以及三项权限都是 `GRANTED`。
+
+### 4. 设定 Agent 可以操作哪些 App
+
+iPhone 镜像默认已登记。Agent 只能操作 `~/.config/iphone-mirror-use/apps.json` 里登记的 App，所以要自动化哪个 Mac App，就把它加进去：
+
+```bash
+mirror-use app discover                       # 列出可以添加的正在运行的窗口及其 Bundle ID
+mirror-use app add notes --name "Notes" --bundle com.apple.Notes --kind macos_app
+mirror-use app add myapp --name "我的 iOS App" --bundle com.example.myapp --kind ios_on_mac
+mirror-use app list
+```
+
+不用改代码，也不用发新版本。每条命令都可以加 `--app <id>`（MCP 工具用 `app` 参数）。
+
+### 5. 接入 Agent（MCP）
+
+```bash
+claude mcp add iphone-mirror-use -- ~/.local/bin/mirror-use mcp     # Claude Code
+```
+
+Codex（`~/.codex/config.toml`）：
+
+```toml
+[mcp_servers.iphone-mirror-use]
+command = "/Users/<你的用户名>/.local/bin/mirror-use"
+args = ["mcp"]
+```
+
+Gemini CLI（`~/.gemini/settings.json`）、Antigravity、Claude Desktop、Cursor（`mcp_config.json`）：
 
 ```json
 {
   "mcpServers": {
-    "iphone-mirror-use": {
-      "command": "/Users/<你的用户名>/.local/bin/mirror-use",
-      "args": ["mcp"]
-    }
+    "iphone-mirror-use": { "command": "/Users/<你的用户名>/.local/bin/mirror-use", "args": ["mcp"] }
   }
 }
 ```
 
-仓库同时内置了 Agent Skill（[`skills/iphone-mirror-use/SKILL.md`](./skills/iphone-mirror-use/SKILL.md)），并支持随时运行 `mirror-use skill` 打印与当前版本匹配的精简操作手册。
+不支持 MCP 的 Agent 可以直接在终端里跑同样的命令。无论哪种方式，都让 Agent 先运行 `mirror-use skill`：它会打印和当前安装版本一致的使用指南。同样的内容也作为 Agent Skill 放在 [`skills/iphone-mirror-use/SKILL.md`](./skills/iphone-mirror-use/SKILL.md)。
+
+---
+
+## 怎么看结果
+
+- **读屏（snapshot）** 列出文字及其编号（`@5`）和位置。Mac App 里还会列出辅助功能控件，标为 `<button>`、`<tab>`、`<input>`，包括文字识别读不到的图标按钮和浅色占位文字；没有名字的图标按钮显示为 `"icon" <button>`（比如返回箭头）。被列表边缘或底栏挡掉一半的行会被去掉，深色页面也能读。
+- **点击 Mac App** 时通过辅助功能直接按下控件（`deliveryMethod: AXPress`），在任何显示器上、被其他窗口挡住也有效。按文字点击（`@编号` 或 `text=`）时，只按名字和目标一致的控件，不会按到被固定顶栏盖住的隐藏元素。长按、双击和 iPhone 镜像用鼠标事件。
+- **`--settle`** 等画面不再变化；如果新画面还是空白或在加载，最多再等 1.5 秒，所以 `--observe snapshot` 拿到的是跳转后的页面。
+- **`text=` 目标** 优先完全一致的文字，其次是控件，再其次是包含它的文字；用 `text="精确文字"` 或 `occurrence` 在多个匹配中挑选。读屏之后画面变了，`@编号` 会按文字重新定位，找不到就报错并要求重新读屏。
+- 回执里出现 **`WARNING:`**，说明操作可能没生效：`--settle` 之后画面没变，或打的字在屏幕上看不到。继续之前先看一下屏幕。
+- `focusStolen` 和 `cursorMoved` 应该一直是 `false`。在 iPhone 镜像上，`scroll` 会让窗口短暂到前台（苹果不接受后台滚动），然后全部恢复原样；如果到不了前台（其他 App 占着焦点），就什么都不发，直接报错，不会假装成功。
+- iPhone 上的 **`--clear`** 会逐字删掉输入框里的文字，不管点击后光标落在哪里。
+- **`batch`** 只有 `actions` 是必填；请求写错时会指出缺了或写错的是哪个字段。
+- 命令行默认输出一行回执（加 `--observe snapshot` 时附屏幕文字），加 `--json` 看完整结构。
+
+## 升级
+
+```bash
+git pull
+./scripts/build-app.sh
+```
+
+Agent 不用重连：后台 App 和所有已连接的 MCP 服务会自己切到新版本。`mirror-use --version`、`mirror-use doctor` 以及 `mirror_status` 的 `build` 字段会显示当前运行的是哪一版。
+
+## 常见问题
+
+| 现象 | 处理 |
+|---|---|
+| 某项权限显示未授权 | 打开 MirrorUse 窗口，用 **Open Settings** 授权；录屏授权后点 **Restart MirrorUse**。 |
+| iPhone 镜像显示 `state=in_use` | 把 iPhone 锁屏；手机在使用时镜像会暂停。 |
+| `App '<id>' is not running` | 打开那个 App（可以留在后台），或用 `mirror-use app list` 核对 id。 |
+| iPhone `scroll` 报错 "could not be brought to the front" | 其他 App（常见是全屏游戏）占着焦点。改为点击屏幕上能看到的内容，或退出全屏后重试。 |
+| 菜单栏里看不到 MirrorUse | 菜单栏放不下时 macOS 会隐藏图标。在 MirrorUse 窗口里改为显示在 **Dock**。 |
+| Agent 好像在用旧代码 | 对比 `mirror-use --version` 和 `git log -1`，重新运行 `./scripts/build-app.sh`。 |
 
 ---
 
 ## 常用 CLI 示例
 
 ```bash
-# 文本优先极速快照（约 350ms，返回 @1..@N 引用）
+# 文字优先的读屏（约 0.3–0.8 秒）：编号、位置、控件
 mirror-use snapshot
+mirror-use --app notes snapshot
 
-# 快照 + Set-of-Mark @ref 标注图
+# 读屏并附带标注截图
 mirror-use snapshot --with-screenshot /tmp/snap.jpg --annotate
 
-# 后台精准点击（支持 @ref、text=... 或坐标，零抢焦点、零动鼠标）
+# 按编号、文字或坐标点击；等画面稳定后重新读屏
 mirror-use click @4 --settle --observe snapshot
-mirror-use click "text=消息" --observe snapshot
+mirror-use click "text=信息" --settle --observe snapshot
+mirror-use click --x 120 --y 300
 
-# 原子化点击输入框 + 清空 + 后台中英文打字 + 回车 + 返回新快照（不碰剪贴板）
+# 点输入框、清空、输入中英文（不碰剪贴板）、回车
 mirror-use fill --target @2 --text "全栈工程师" --clear --enter --settle --observe snapshot
 
-# 单次批量编排多步操作
+# 一次调用执行多步
 mirror-use batch --json '{
   "actions": [
-    {"op": "key", "key": "spotlight"},
-    {"op": "wait", "ms": 450},
+    {"op": "click", "target": "text=搜索"},
     {"op": "type", "text": "备忘录", "pressEnter": true}
   ],
   "observe": "snapshot"
 }'
 
-# 经验包（Playbooks）
+# 看完整 JSON 而不是精简回执
+mirror-use click @4 --observe snapshot --json
+
+# 经验包（Agent 之间共享的 App 经验）
 mirror-use pack list --match
 mirror-use pack get ios-system
 mirror-use pack run ios-system open_app_via_spotlight --param app_name=备忘录
-mirror-use pack learn my-job-app "点击搜索后等待约 3 秒再读联想列表" --hint "职位"
+mirror-use pack learn my-app "输入后约 2 秒才出结果" --hint "搜索"
+
+# MirrorUse 窗口、权限和版本
+mirror-use window
+mirror-use permissions
+mirror-use --version
 ```
 
 ---
