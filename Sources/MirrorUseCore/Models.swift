@@ -1,7 +1,7 @@
 import Foundation
 
 public enum MirrorUseVersion {
-    public static let current = "0.1.0"
+    public static let current = "0.2.0"
     public static let bundleIdentifier = "com.apple.ScreenContinuity"
     public static let hostBundleIdentifier = "dev.iphone-mirror-use.host"
 }

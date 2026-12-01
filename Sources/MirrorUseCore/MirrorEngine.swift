@@ -6,10 +6,40 @@ import Foundation
 public actor MirrorEngine {
     public static let shared = MirrorEngine()
     private let modeName: String
+    private let activitySink: (any ActivitySink)?
     private var snapshotStores: [String: SnapshotStore] = [:]
 
-    public init(modeName: String = "daemon") {
+    public init(modeName: String = "daemon", activitySink: (any ActivitySink)? = nil) {
         self.modeName = modeName
+        self.activitySink = activitySink
+    }
+
+    private func ensureNotPaused() throws {
+        if activitySink?.isPaused() == true {
+            throw MirrorUseError.permissionDenied(
+                "MirrorUse is paused by user (click Resume in Menu Bar or run 'mirror-use resume')."
+            )
+        }
+    }
+
+    private func emitActivity(
+        window: MirrorWindowInfo,
+        action: String,
+        detail: String,
+        clickPoint: PointDTO? = nil,
+        phase: String,
+        elapsedMs: Int? = nil
+    ) {
+        activitySink?.handleActivity(ActivityEvent(
+            appId: window.appId,
+            appName: window.appName,
+            action: action,
+            detail: detail,
+            windowFrame: window.frame,
+            clickPoint: clickPoint,
+            phase: phase,
+            elapsedMs: elapsedMs
+        ))
     }
 
     private func store(for appId: String) -> SnapshotStore {
@@ -138,6 +168,7 @@ public actor MirrorEngine {
     public func snapshot(_ options: SnapshotOptions = SnapshotOptions()) async throws -> SnapshotResult {
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (target, win) = try resolveTarget(options.app)
+        emitActivity(window: win, action: "snapshot", detail: "reading screen", phase: "start")
         let ocrScale = options.fast ? 1.0 : max(1.5, min(win.backingScale, 2.0))
         let raw = try await ScreenCapturer.captureRaw(window: win, scale: ocrScale)
         let ocr = try VisionOCR.recognize(in: raw.image, window: win, fast: options.fast)
@@ -177,6 +208,7 @@ public actor MirrorEngine {
         }
 
         let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000)
+        emitActivity(window: win, action: "snapshot", detail: "\(draft.nodes.count) nodes", phase: "finish", elapsedMs: elapsedMs)
         return SnapshotResult(
             appId: target.id,
             appName: target.name,
@@ -305,6 +337,7 @@ public actor MirrorEngine {
     }
 
     public func click(_ request: ClickRequest) async throws -> ActionReceipt {
+        try ensureNotPaused()
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (target, win) = try resolveTarget(request.app)
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
@@ -318,6 +351,13 @@ public actor MirrorEngine {
             y: request.y,
             normalized: request.normalized
         )
+        let localPt = PointDTO(
+            x: resolved.normalized ? resolved.x * win.frame.width : resolved.x,
+            y: resolved.normalized ? resolved.y * win.frame.height : resolved.y
+        )
+        let label = resolved.matched?.text ?? request.target ?? "\(Int(round(localPt.x))),\(Int(round(localPt.y)))"
+        emitActivity(window: win, action: "click", detail: label, clickPoint: localPt, phase: "start")
+
         let concrete = ClickRequest(
             app: request.app,
             x: resolved.x,
@@ -340,7 +380,7 @@ public actor MirrorEngine {
             deliveryMethod: raw.deliveryMethod,
             matchedItem: resolved.matched
         )
-        return try await finalize(
+        let finalReceipt = try await finalize(
             appParam: request.app,
             receipt: base,
             startedAtNs: t0,
@@ -351,9 +391,12 @@ public actor MirrorEngine {
             observe: request.observe,
             screenshotOptions: request.screenshotOptions
         )
+        emitActivity(window: win, action: "click", detail: label, phase: "finish", elapsedMs: finalReceipt.elapsedMs)
+        return finalReceipt
     }
 
     public func fill(_ request: FillRequest) async throws -> ActionReceipt {
+        try ensureNotPaused()
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (target, win) = try resolveTarget(request.app)
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
@@ -367,6 +410,12 @@ public actor MirrorEngine {
             y: request.y,
             normalized: request.normalized
         )
+        let localPt = PointDTO(
+            x: resolved.normalized ? resolved.x * win.frame.width : resolved.x,
+            y: resolved.normalized ? resolved.y * win.frame.height : resolved.y
+        )
+        emitActivity(window: win, action: "fill", detail: request.text, clickPoint: localPt, phase: "start")
+
         let clickReceipt = try BackgroundInput.click(
             window: win,
             request: ClickRequest(app: request.app, x: resolved.x, y: resolved.y, normalized: resolved.normalized, clicks: 1, holdMs: 40)
@@ -397,7 +446,7 @@ public actor MirrorEngine {
             deliveryMethod: typeReceipt.deliveryMethod,
             matchedItem: resolved.matched
         )
-        return try await finalize(
+        let finalReceipt = try await finalize(
             appParam: request.app,
             receipt: base,
             startedAtNs: t0,
@@ -408,14 +457,18 @@ public actor MirrorEngine {
             observe: request.observe,
             screenshotOptions: request.screenshotOptions
         )
+        emitActivity(window: win, action: "fill", detail: request.text, phase: "finish", elapsedMs: finalReceipt.elapsedMs)
+        return finalReceipt
     }
 
     public func swipe(_ request: SwipeRequest) async throws -> ActionReceipt {
+        try ensureNotPaused()
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (_, win) = try resolveTarget(request.app)
+        emitActivity(window: win, action: "swipe", detail: "\(Int(request.x1)),\(Int(request.y1))->\(Int(request.x2)),\(Int(request.y2))", phase: "start")
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
         let receipt = try BackgroundInput.swipe(window: win, request: request)
-        return try await finalize(
+        let finalReceipt = try await finalize(
             appParam: request.app,
             receipt: receipt,
             startedAtNs: t0,
@@ -426,14 +479,19 @@ public actor MirrorEngine {
             observe: request.observe,
             screenshotOptions: request.screenshotOptions
         )
+        emitActivity(window: win, action: "swipe", detail: "done", phase: "finish", elapsedMs: finalReceipt.elapsedMs)
+        return finalReceipt
     }
 
     public func scroll(_ request: ScrollRequest) async throws -> ActionReceipt {
+        try ensureNotPaused()
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (target, win) = try resolveTarget(request.app)
+        let dirLabel = request.direction ?? (request.deltaY < 0 ? "down" : "up")
+        emitActivity(window: win, action: "scroll", detail: dirLabel, phase: "start")
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
         let receipt = try BackgroundInput.scroll(window: win, target: target, request: request)
-        return try await finalize(
+        let finalReceipt = try await finalize(
             appParam: request.app,
             receipt: receipt,
             startedAtNs: t0,
@@ -444,14 +502,18 @@ public actor MirrorEngine {
             observe: request.observe,
             screenshotOptions: request.screenshotOptions
         )
+        emitActivity(window: win, action: "scroll", detail: dirLabel, phase: "finish", elapsedMs: finalReceipt.elapsedMs)
+        return finalReceipt
     }
 
     public func typeText(_ request: TypeRequest) async throws -> ActionReceipt {
+        try ensureNotPaused()
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (_, win) = try resolveTarget(request.app)
+        emitActivity(window: win, action: "type", detail: request.text, phase: "start")
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
         let receipt = try BackgroundInput.typeText(window: win, request: request)
-        return try await finalize(
+        let finalReceipt = try await finalize(
             appParam: request.app,
             receipt: receipt,
             startedAtNs: t0,
@@ -462,14 +524,18 @@ public actor MirrorEngine {
             observe: request.observe,
             screenshotOptions: request.screenshotOptions
         )
+        emitActivity(window: win, action: "type", detail: request.text, phase: "finish", elapsedMs: finalReceipt.elapsedMs)
+        return finalReceipt
     }
 
     public func pressKey(_ request: KeyRequest) async throws -> ActionReceipt {
+        try ensureNotPaused()
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (_, win) = try resolveTarget(request.app)
+        emitActivity(window: win, action: "key", detail: request.key, phase: "start")
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
         let receipt = try BackgroundInput.pressKey(window: win, request: request)
-        return try await finalize(
+        let finalReceipt = try await finalize(
             appParam: request.app,
             receipt: receipt,
             startedAtNs: t0,
@@ -480,6 +546,8 @@ public actor MirrorEngine {
             observe: request.observe,
             screenshotOptions: request.screenshotOptions
         )
+        emitActivity(window: win, action: "key", detail: request.key, phase: "finish", elapsedMs: finalReceipt.elapsedMs)
+        return finalReceipt
     }
 
     public func clickText(_ request: ClickTextRequest) async throws -> ActionReceipt {
@@ -581,6 +649,7 @@ public actor MirrorEngine {
     }
 
     public func batch(_ request: BatchRequest) async throws -> BatchResult {
+        try ensureNotPaused()
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (_, win) = try resolveTarget(request.app)
         let beforeFP: FrameDiff.Fingerprint? = request.settleAfter ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
@@ -854,6 +923,22 @@ public actor MirrorEngine {
             case "ping":
                 let data = try encoder.encode(["pong": MirrorUseVersion.current])
                 return DaemonResponse(id: req.id, ok: true, resultJSON: data)
+            case "hud_event":
+                guard let p = req.paramsJSON else { throw MirrorUseError.invalidArgument("Missing hud_event params") }
+                let ev = try decoder.decode(ActivityEvent.self, from: p)
+                activitySink?.handleActivity(ev)
+                return DaemonResponse(id: req.id, ok: true, resultJSON: Data("{\"ok\":true}".utf8))
+            case "hud_state":
+                let state = activitySink?.currentHUDState()
+                    ?? HUDStateResponse(paused: false, hudEnabled: false, activeApp: nil, activeAction: nil, recent: [])
+                return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(state))
+            case "set_paused":
+                guard let p = req.paramsJSON else { throw MirrorUseError.invalidArgument("Missing set_paused params") }
+                let pr = try decoder.decode(PauseStateRequest.self, from: p)
+                activitySink?.setPaused(pr.paused)
+                let state = activitySink?.currentHUDState()
+                    ?? HUDStateResponse(paused: pr.paused, hudEnabled: false, activeApp: nil, activeAction: nil, recent: [])
+                return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(state))
             case "apps_list":
                 let res = listApps()
                 return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(res))

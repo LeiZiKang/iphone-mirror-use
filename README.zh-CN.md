@@ -2,6 +2,10 @@
   <a href="./README.md">English</a> | <strong>简体中文</strong>
 </p>
 
+<p align="center">
+  <img src="./assets/icon.png" alt="MirrorUse App Icon" width="128" height="128" />
+</p>
+
 # iphone-mirror-use
 
 **专为 AI Agent（Antigravity、Claude Code、Claude Desktop、Cursor 等 MCP / CLI 客户端）打造的 macOS iPhone Mirroring 后台高速自动化工具。**
@@ -32,6 +36,10 @@
   - 默认控制 **iPhone Mirroring**，同时支持用户在 `apps.json` 里自由添加任意 **Apple Silicon Mac 版 iOS App（如 BOSS直聘、猎聘、脉脉、智联招聘等）** 或其他 macOS App（参考 [`apps.example.json`](./apps.example.json)）。
   - 既是插件式多应用路由（所有 17 个 MCP 工具与 CLI 命令均支持 `app` / `--app` 参数），也是一层显式安全白名单——Agent 只能操作你放进 `apps.json` 的 App。
   - 每个 App 拥有独立的 `@1..@N` 快照引用表；Mac 版 iOS App 自动走 **100% 后台 `AXScroll`**（`AXScrollDownByPage` / `AXScrollUpByPage`），连滚动都完全不抢焦点、不动鼠标。
+- **Metal GPU 实时状态浮层 + 菜单栏急停开关（`MirrorUse.app`）**：
+  - Agent 操作任意目标窗口时，基于 **Metal 片元着色器** 在窗口边缘绘制流畅的青紫色发光边框、点击位置光波涟漪和毛玻璃动作胶囊（`MirrorUse · App · action`），余光一眼就能看到它在干嘛。
+  - 完全鼠标穿透（`ignoresMouseEvents = true`）、绝不抢焦点（`canBecomeKey = false`）、对截屏与 OCR 完全不可见（`sharingType = .none`），淡出空闲后渲染循环暂停，实测 **0.0% CPU 占用**。
+  - 顶部 **菜单栏状态图标** 实时展示当前操作 App、最近操作记录，并提供一键 **暂停 / 急停开关**（也可命令行 `mirror-use pause` / `mirror-use resume`）。
 - **可扩展的「经验包」体系（Experience Packs / Playbooks）**：
   - 类似插件/商店的 JSON 规范，存放在 `~/.config/iphone-mirror-use/packs/<app-id>.json`。
   - 支持**屏幕自动匹配**（`mirror_pack_list`）、**沉淀避坑提示与禁区**（`tips` / `dangerZones`）、**一键运行参数化配方**（`mirror_pack_run`，支持 `{{param}}` 模板变量），也支持 **Agent 在实操中自己总结并保存新经验**（`mirror_pack_save`）。

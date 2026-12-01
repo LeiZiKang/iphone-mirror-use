@@ -2,6 +2,10 @@
   <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
+<p align="center">
+  <img src="./assets/icon.png" alt="MirrorUse App Icon" width="128" height="128" />
+</p>
+
 # iphone-mirror-use
 
 **Fast, non-intrusive, background macOS iPhone Mirroring automation for AI agents** (Antigravity, Claude Code, Claude Desktop, Cursor, or any MCP / CLI agent).
@@ -32,6 +36,10 @@ Many mobile apps (especially job boards, banking, messaging, and consumer apps) 
   - Works out of the box on **iPhone Mirroring** (`defaultApp: "iphone-mirroring"`), AND lets users register any Apple Silicon **iOS-on-Mac (`UIKitForMac`)** or macOS app in `apps.json` (see [`apps.example.json`](./apps.example.json)).
   - Acts as both a pluggable multi-app router (`--app <id|alias>` / `app` parameter on all 17 MCP tools) and an explicit safety allowlist so agents only touch apps you register.
   - Each app gets its own isolated `@1..@N` ref cache, and iOS-on-Mac apps automatically use **100% background `AXScroll`** (`AXScrollDownByPage` / `AXScrollUpByPage`) with zero focus or cursor stealing.
+- **Metal GPU Live Activity HUD & Menu Bar Emergency Stop (`MirrorUse.app`)**:
+  - While an agent operates any window, a hardware-accelerated **Metal fragment shader** draws a subtle flowing cyan-to-violet glowing border around the target window, an expanding tap ripple at the synthetic click point, and a vibrancy status pill (`MirrorUse · App · action`).
+  - Completely click-through (`ignoresMouseEvents = true`), non-activating (`canBecomeKey = false`), invisible to `ScreenCaptureKit`/OCR (`sharingType = .none`), and **0.0% CPU / 0% GPU at rest** (`mtkView.isPaused = true` after fade-out).
+  - Includes a macOS **Menu Bar status item** showing active app status, recent activity log, HUD toggle, and a one-click **Pause / Emergency Stop** switch (`mirror-use pause` / `mirror-use resume`).
 - **Extensible Experience Packs (Playbooks / Plugins)**:
   - Store reusable app-specific tips, danger zones, and parameterized `{{param}}` action recipes in `~/.config/iphone-mirror-use/packs/<app-id>.json`.
   - Auto-match packs against the current iPhone screen (`mirror_pack_list`), execute proven recipes in one call (`mirror_pack_run`), and let agents record newly discovered tips/recipes on the fly (`mirror_pack_save`).

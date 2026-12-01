@@ -25,7 +25,12 @@ let package = Package(
         ),
         .executableTarget(
             name: "MirrorUseCLI",
-            dependencies: ["MirrorUseCore"]
+            dependencies: ["MirrorUseCore"],
+            linkerSettings: [
+                .linkedFramework("Metal"),
+                .linkedFramework("MetalKit"),
+                .linkedFramework("QuartzCore"),
+            ]
         ),
         .testTarget(
             name: "MirrorUseCoreTests",

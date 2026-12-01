@@ -92,14 +92,23 @@ public enum SocketTransport {
         autoStart: Bool = true
     ) throws -> DaemonResponse {
         do {
-            return try sendOnce(request, socketPath: socketPath)
+            return try sendOnce(request, socketPath: socketPath, timeoutSec: 45)
         } catch {
             guard autoStart, FileManager.default.fileExists(atPath: defaultAppBundlePath) else {
                 throw error
             }
             try launchDaemonBundle(socketPath: socketPath)
-            return try sendOnce(request, socketPath: socketPath)
+            return try sendOnce(request, socketPath: socketPath, timeoutSec: 45)
         }
+    }
+
+    /// Fast, non-blocking best-effort RPC used by `direct-auto` clients to mirror activity telemetry
+    /// and check emergency Pause state with the running `MirrorUse.app` Menu Bar daemon.
+    public static func sendFast(
+        _ request: DaemonRequest,
+        socketPath: String = defaultSocketPath
+    ) -> DaemonResponse? {
+        try? sendOnce(request, socketPath: socketPath, timeoutSec: 1)
     }
 
     public static func launchDaemonBundle(socketPath: String = defaultSocketPath) throws {
@@ -125,14 +134,14 @@ public enum SocketTransport {
         throw MirrorUseError.transportError("MirrorUse.app daemon did not respond on \(socketPath) within 4s.")
     }
 
-    private static func sendOnce(_ request: DaemonRequest, socketPath: String) throws -> DaemonResponse {
+    private static func sendOnce(_ request: DaemonRequest, socketPath: String, timeoutSec: Int = 45) throws -> DaemonResponse {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
             throw MirrorUseError.transportError("socket() failed: \(String(cString: strerror(errno)))")
         }
         defer { Darwin.close(fd) }
 
-        var tv = timeval(tv_sec: 45, tv_usec: 0)
+        var tv = timeval(tv_sec: timeoutSec, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 

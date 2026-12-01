@@ -2,6 +2,41 @@ import AppKit
 import Foundation
 import MirrorUseCore
 
+/// Lightweight client-side `ActivitySink` proxy so even `direct-auto` CLI / MCP invocations
+/// drive the running `MirrorUse.app` Metal HUD + Menu Bar status item and respect its Pause switch.
+final class DaemonHUDProxySink: ActivitySink, @unchecked Sendable {
+    let socketPath: String
+    init(socketPath: String) { self.socketPath = socketPath }
+
+    func isPaused() -> Bool {
+        guard let resp = SocketTransport.sendFast(DaemonRequest(method: "hud_state"), socketPath: socketPath),
+              resp.ok, let data = resp.resultJSON,
+              let state = try? JSONDecoder().decode(HUDStateResponse.self, from: data) else {
+            return false
+        }
+        return state.paused
+    }
+
+    func setPaused(_ paused: Bool) {
+        let data = try? JSONEncoder().encode(PauseStateRequest(paused: paused))
+        _ = SocketTransport.sendFast(DaemonRequest(method: "set_paused", paramsJSON: data), socketPath: socketPath)
+    }
+
+    func handleActivity(_ event: ActivityEvent) {
+        let data = try? JSONEncoder().encode(event)
+        _ = SocketTransport.sendFast(DaemonRequest(method: "hud_event", paramsJSON: data), socketPath: socketPath)
+    }
+
+    func currentHUDState() -> HUDStateResponse {
+        if let resp = SocketTransport.sendFast(DaemonRequest(method: "hud_state"), socketPath: socketPath),
+           resp.ok, let data = resp.resultJSON,
+           let state = try? JSONDecoder().decode(HUDStateResponse.self, from: data) {
+            return state
+        }
+        return HUDStateResponse(paused: false, hudEnabled: false, activeApp: nil, activeAction: nil, recent: [])
+    }
+}
+
 final class CommandExecutor: @unchecked Sendable {
     let direct: Bool
     let socketPath: String
@@ -10,7 +45,8 @@ final class CommandExecutor: @unchecked Sendable {
     init(direct: Bool, socketPath: String) {
         self.direct = direct
         self.socketPath = socketPath
-        self.localEngine = MirrorEngine(modeName: direct ? "direct" : "direct-auto")
+        let proxy = DaemonHUDProxySink(socketPath: socketPath)
+        self.localEngine = MirrorEngine(modeName: direct ? "direct" : "direct-auto", activitySink: proxy)
     }
 
     func call<P: Encodable>(method: String, params: P?) async throws -> Data {
@@ -110,18 +146,27 @@ struct MirrorUseCLIApp {
             exit(0)
         }
 
-        // Daemon server mode (launched inside MirrorUse.app bundle)
+        // Daemon server mode (launched inside MirrorUse.app bundle with Metal HUD + Menu Bar status item)
         if cmd == "daemon" {
-            // Initialize NSApplication as accessory/headless so AppKit/ScreenCaptureKit work cleanly without dock icon or focus steal.
-            let app = NSApplication.shared
-            app.setActivationPolicy(.prohibited)
-            let engine = MirrorEngine(modeName: "daemon")
-            do {
-                try SocketTransport.runServer(socketPath: socketPath, engine: engine)
-            } catch {
-                fputs("ERROR: \(error.localizedDescription)\n", stderr)
-                exit(1)
+            let ui = DaemonUIController(socketPath: socketPath)
+            let engine = MirrorEngine(modeName: "daemon", activitySink: ui)
+
+            await MainActor.run {
+                let app = NSApplication.shared
+                app.setActivationPolicy(.accessory) // Menu-bar-only: zero Dock icon, zero focus steal
+                ui.start()
+
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        try SocketTransport.runServer(socketPath: socketPath, engine: engine)
+                    } catch {
+                        fputs("ERROR: \(error.localizedDescription)\n", stderr)
+                        exit(1)
+                    }
+                }
+                app.run()
             }
+            exit(0)
         }
 
         if cmd == "daemon-start" {
@@ -170,6 +215,24 @@ struct MirrorUseCLIApp {
         let decoder = JSONDecoder()
 
         switch cmd {
+        case "hud":
+            let resp = try SocketTransport.send(DaemonRequest(method: "hud_state"), socketPath: socketPath, autoStart: true)
+            if resp.ok, let data = resp.resultJSON {
+                printPrettyData(data)
+            } else {
+                throw MirrorUseError.transportError(resp.error ?? "Failed to read HUD state.")
+            }
+
+        case "pause", "resume":
+            let paused = (cmd == "pause")
+            let params = try JSONEncoder().encode(PauseStateRequest(paused: paused))
+            let resp = try SocketTransport.send(DaemonRequest(method: "set_paused", paramsJSON: params), socketPath: socketPath, autoStart: true)
+            if resp.ok, let data = resp.resultJSON {
+                printPrettyData(data)
+            } else {
+                throw MirrorUseError.transportError(resp.error ?? "Failed to update pause state.")
+            }
+
         case "app", "apps":
             let sub = args.first ?? "list"
             let subArgs = Array(args.dropFirst())
@@ -662,6 +725,7 @@ struct MirrorUseCLIApp {
           mirror-use pack get <id>                      Inspect a pack's tips, danger zones, and recipes
           mirror-use pack run <id> <recipe> [--param k=v]  Run a parameterized recipe from a pack
           mirror-use pack learn <id> "<tip>"            Save a newly discovered tip into a user pack
+          mirror-use pause | resume | hud               Toggle emergency stop or inspect live Metal HUD & recent log
           mirror-use daemon-start | daemon-stop         Manage persistent MirrorUse.app background daemon
 
         Global options:
