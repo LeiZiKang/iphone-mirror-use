@@ -134,4 +134,27 @@ final class MirrorUseCoreTests: XCTestCase {
 
         XCTAssertThrowsError(try ExperiencePackStore.expandSteps(steps, params: ["label": "搜索"]))
     }
+
+    func testAppRegistryResolution() throws {
+        let tmpFile = "/tmp/imu-test-apps-\(UUID().uuidString).json"
+        defer { try? FileManager.default.removeItem(atPath: tmpFile) }
+        setenv("MIRROR_USE_APPS_FILE", tmpFile, 1)
+        defer { unsetenv("MIRROR_USE_APPS_FILE") }
+
+        let defApp = try AppRegistry.resolve(nil)
+        XCTAssertEqual(defApp.id, "iphone-mirroring")
+
+        let added = try AppRegistry.upsert(AppAddRequest(
+            id: "boss",
+            name: "BOSS直聘",
+            aliases: ["BossZP"],
+            bundleId: "com.hpbr.bosszhipin",
+            kind: .iosOnMac
+        ))
+        XCTAssertEqual(added.id, "boss")
+        XCTAssertEqual(try AppRegistry.resolve("BossZP").bundleId, "com.hpbr.bosszhipin")
+        XCTAssertEqual(try AppRegistry.resolve("com.hpbr.bosszhipin").id, "boss")
+        XCTAssertTrue(try AppRegistry.remove(id: "boss"))
+        XCTAssertThrowsError(try AppRegistry.resolve("boss"))
+    }
 }

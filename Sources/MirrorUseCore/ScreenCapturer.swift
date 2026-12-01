@@ -10,19 +10,21 @@ public struct RawCapture: @unchecked Sendable {
     public let window: MirrorWindowInfo
 }
 
-/// Caches the `SCContentFilter` for the active `iPhone Mirroring` window so repeat screenshots
-/// skip `SCShareableContent` enumeration (~60-140ms saved per capture).
+/// Caches `SCContentFilter` instances per `windowID` so switching between iPhone Mirroring
+/// and registered Mac / iOS-on-Mac apps keeps all captures warm (~25-60ms).
 private actor WindowFilterCache {
     static let shared = WindowFilterCache()
 
-    private var cachedWindowID: UInt32?
-    private var cachedFilter: SCContentFilter?
-    private var cachedAt: Date = .distantPast
+    private struct Entry {
+        let filter: SCContentFilter
+        let cachedAt: Date
+    }
+
+    private var entries: [UInt32: Entry] = [:]
 
     func filter(for window: MirrorWindowInfo, forceRefresh: Bool = false) async throws -> SCContentFilter {
-        let age = Date().timeIntervalSince(cachedAt)
-        if !forceRefresh, cachedWindowID == window.windowID, let filter = cachedFilter, age < 15.0 {
-            return filter
+        if !forceRefresh, let entry = entries[window.windowID], Date().timeIntervalSince(entry.cachedAt) < 15.0 {
+            return entry.filter
         }
 
         let content: SCShareableContent
@@ -34,25 +36,20 @@ private actor WindowFilterCache {
 
         guard let scWindow = content.windows.first(where: { $0.windowID == window.windowID })
             ?? content.windows.first(where: {
-                $0.owningApplication?.bundleIdentifier == MirrorUseVersion.bundleIdentifier
+                $0.owningApplication?.processID == window.pid
                     && $0.frame.width >= 150 && $0.frame.height >= 200
             }) else {
-            cachedWindowID = nil
-            cachedFilter = nil
+            entries.removeValue(forKey: window.windowID)
             throw MirrorUseError.windowNotFound
         }
 
         let newFilter = SCContentFilter(desktopIndependentWindow: scWindow)
-        cachedWindowID = window.windowID
-        cachedFilter = newFilter
-        cachedAt = Date()
+        entries[window.windowID] = Entry(filter: newFilter, cachedAt: Date())
         return newFilter
     }
 
-    func invalidate() {
-        cachedWindowID = nil
-        cachedFilter = nil
-        cachedAt = .distantPast
+    func invalidate(windowID: UInt32) {
+        entries.removeValue(forKey: windowID)
     }
 }
 
@@ -84,7 +81,7 @@ public enum ScreenCapturer {
             let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
             return RawCapture(image: cgImage, window: window)
         } catch {
-            await WindowFilterCache.shared.invalidate()
+            await WindowFilterCache.shared.invalidate(windowID: window.windowID)
             do {
                 let freshFilter = try await WindowFilterCache.shared.filter(for: window, forceRefresh: true)
                 let cgImage = try await SCScreenshotManager.captureImage(contentFilter: freshFilter, configuration: config)

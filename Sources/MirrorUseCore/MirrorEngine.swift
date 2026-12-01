@@ -1,84 +1,161 @@
 import CoreGraphics
 import Foundation
 
-/// Serialized engine coordinating all iPhone Mirroring operations, persistent `@ref` snapshots,
-/// adaptive visual transition settling, and non-stealing input delivery.
+/// Serialized engine coordinating all iPhone Mirroring and registered Mac / iOS-on-Mac app operations,
+/// per-app persistent `@ref` snapshots, adaptive visual transition settling, and non-stealing input delivery.
 public actor MirrorEngine {
     public static let shared = MirrorEngine()
     private let modeName: String
-    private var snapshotStore = SnapshotStore(loadPersisted: true)
+    private var snapshotStores: [String: SnapshotStore] = [:]
 
     public init(modeName: String = "daemon") {
         self.modeName = modeName
     }
 
-    public func status(checkScreenState: Bool = true) async -> StatusResponse {
+    private func store(for appId: String) -> SnapshotStore {
+        if let existing = snapshotStores[appId] {
+            return existing
+        }
+        let loaded = SnapshotStore(appId: appId, loadPersisted: true)
+        snapshotStores[appId] = loaded
+        return loaded
+    }
+
+    private func saveStore(_ store: SnapshotStore) {
+        snapshotStores[store.appId] = store
+    }
+
+    private func resolveTarget(_ app: String?) throws -> (target: AppTargetConfig, window: MirrorWindowInfo) {
+        let target = try AppRegistry.resolve(app)
+        let win = try WindowLocator.locateWindow(for: target)
+        return (target, win)
+    }
+
+    // MARK: - App Registry Commands
+
+    public func listApps() -> [AppStatusEntry] {
+        let reg = AppRegistry.load()
+        return reg.apps.map { cfg in
+            let running = WindowLocator.runningApplication(for: cfg) != nil
+            let win = try? WindowLocator.locateWindow(for: cfg)
+            return AppStatusEntry(
+                id: cfg.id,
+                name: cfg.name,
+                bundleId: cfg.bundleId,
+                kind: cfg.kind,
+                scrollMode: cfg.scrollMode,
+                running: running,
+                windowFound: win != nil,
+                window: win,
+                defaultPackId: cfg.defaultPackId
+            )
+        }
+    }
+
+    public func discoverApps() -> [DiscoveredAppEntry] {
+        AppRegistry.discoverRunningApps()
+    }
+
+    public func status(app: String? = nil, checkScreenState: Bool = true) async -> StatusResponse {
         let perms = WindowLocator.permissions()
-        guard let _ = WindowLocator.runningApplication() else {
+        let target: AppTargetConfig
+        do {
+            target = try AppRegistry.resolve(app)
+        } catch {
             return StatusResponse(
                 mode: modeName,
+                appId: app ?? "unknown",
+                appName: app ?? "unknown",
+                running: false,
+                screenState: .unknown,
+                stateHint: error.localizedDescription,
+                window: nil,
+                permissions: perms,
+                homeIndicatorSafeMaxY: nil,
+                activeSnapshotId: 0
+            )
+        }
+
+        let currentStore = store(for: target.id)
+        guard WindowLocator.runningApplication(for: target) != nil else {
+            return StatusResponse(
+                mode: modeName,
+                appId: target.id,
+                appName: target.name,
                 running: false,
                 screenState: .notRunning,
-                stateHint: "iPhone Mirroring.app is not running.",
+                stateHint: "\(target.name) is not running.",
                 window: nil,
                 permissions: perms,
                 homeIndicatorSafeMaxY: nil,
-                activeSnapshotId: snapshotStore.currentSnapshotId
+                activeSnapshotId: currentStore.currentSnapshotId
             )
         }
 
-        guard let win = try? WindowLocator.locateWindow() else {
+        guard let win = try? WindowLocator.locateWindow(for: target) else {
             return StatusResponse(
                 mode: modeName,
+                appId: target.id,
+                appName: target.name,
                 running: true,
                 screenState: .windowNotFound,
-                stateHint: "iPhone Mirroring is running, but no normal window was found (it may be minimized).",
+                stateHint: "\(target.name) is running, but no normal window was found (it may be minimized).",
                 window: nil,
                 permissions: perms,
                 homeIndicatorSafeMaxY: nil,
-                activeSnapshotId: snapshotStore.currentSnapshotId
+                activeSnapshotId: currentStore.currentSnapshotId
             )
         }
 
-        var state: MirrorScreenState = .unknown
+        var state: MirrorScreenState = .ready
         var hint: String? = nil
         if checkScreenState && perms.screenRecording {
-            if let raw = try? await ScreenCapturer.captureRaw(window: win, scale: 1.0),
+            if target.kind == .iphoneMirroring,
+               let raw = try? await ScreenCapturer.captureRaw(window: win, scale: 1.0),
                let ocr = try? VisionOCR.recognize(in: raw.image, window: win, fast: true) {
                 state = ocr.screenState
                 hint = ocr.stateHint
             }
         } else if !perms.screenRecording {
+            state = .unknown
             hint = "Grant Screen Recording permission to inspect screen state and capture screenshots."
         }
 
         return StatusResponse(
             mode: modeName,
+            appId: target.id,
+            appName: target.name,
             running: true,
             screenState: state,
             stateHint: hint,
             window: win,
             permissions: perms,
-            homeIndicatorSafeMaxY: max(0, win.frame.height - 34.0),
-            activeSnapshotId: snapshotStore.currentSnapshotId
+            homeIndicatorSafeMaxY: max(0, win.frame.height - target.homeIndicatorInset),
+            activeSnapshotId: currentStore.currentSnapshotId
         )
     }
 
-    /// Ego-lite-style fast semantic snapshot: captures via cached ScreenCaptureKit, runs native Apple Vision OCR,
-    /// assigns `@1..@N` refs persisted in memory, and optionally attaches a Set-of-Mark annotated screenshot.
     public func snapshot(_ options: SnapshotOptions = SnapshotOptions()) async throws -> SnapshotResult {
         let t0 = DispatchTime.now().uptimeNanoseconds
-        let win = try WindowLocator.locateWindow()
+        let (target, win) = try resolveTarget(options.app)
         let ocrScale = options.fast ? 1.0 : max(1.5, min(win.backingScale, 2.0))
         let raw = try await ScreenCapturer.captureRaw(window: win, scale: ocrScale)
         let ocr = try VisionOCR.recognize(in: raw.image, window: win, fast: options.fast)
 
-        // Build snapshot nodes first so we can render Set-of-Mark `@1..@N` badges if requested.
-        let draft = snapshotStore.build(from: ocr, window: win, screenshot: nil, elapsedMs: 0)
+        var st = store(for: target.id)
+        let draft = st.build(
+            from: ocr,
+            window: win,
+            homeIndicatorInset: target.homeIndicatorInset,
+            screenshot: nil,
+            elapsedMs: 0
+        )
+        saveStore(st)
 
         var shot: ScreenshotResult? = nil
         if options.withScreenshot {
             let shotOpts = ScreenshotOptions(
+                app: options.app,
                 scale: options.scale,
                 format: options.format,
                 quality: options.quality,
@@ -90,7 +167,6 @@ public actor MirrorEngine {
                 includeBase64: options.includeBase64,
                 detectState: false
             )
-            // If requested scale matches OCR scale closely, reuse `raw` to avoid a second ScreenCaptureKit call!
             let reuseRaw = abs(options.scale - ocrScale) < 0.05 ? raw : nil
             shot = try await ScreenCapturer.capture(
                 window: win,
@@ -102,13 +178,15 @@ public actor MirrorEngine {
 
         let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000)
         return SnapshotResult(
+            appId: target.id,
+            appName: target.name,
             snapshotId: draft.snapshotId,
             capturedAt: draft.capturedAt,
             windowWidth: draft.windowWidth,
             windowHeight: draft.windowHeight,
             safeMaxY: draft.safeMaxY,
-            screenState: draft.screenState,
-            stateHint: draft.stateHint,
+            screenState: target.kind == .iphoneMirroring ? draft.screenState : .ready,
+            stateHint: target.kind == .iphoneMirroring ? draft.stateHint : nil,
             text: draft.text,
             nodes: draft.nodes,
             screenshot: shot,
@@ -117,14 +195,22 @@ public actor MirrorEngine {
     }
 
     public func screenshot(_ options: ScreenshotOptions) async throws -> ScreenshotResult {
-        let win = try WindowLocator.locateWindow()
+        let (target, win) = try resolveTarget(options.app)
         var nodes: [SnapshotNode]? = nil
         var preCaptured: RawCapture? = nil
 
         if options.annotate {
             let raw = try await ScreenCapturer.captureRaw(window: win, scale: max(1.5, min(win.backingScale, 2.0)))
             let ocr = try VisionOCR.recognize(in: raw.image, window: win, fast: false)
-            let snap = snapshotStore.build(from: ocr, window: win, screenshot: nil, elapsedMs: 0)
+            var st = store(for: target.id)
+            let snap = st.build(
+                from: ocr,
+                window: win,
+                homeIndicatorInset: target.homeIndicatorInset,
+                screenshot: nil,
+                elapsedMs: 0
+            )
+            saveStore(st)
             nodes = snap.nodes
             if abs(options.scale - max(1.5, min(win.backingScale, 2.0))) < 0.05 && options.crop == nil {
                 preCaptured = raw
@@ -140,7 +226,7 @@ public actor MirrorEngine {
     }
 
     public func ocr(_ request: OCRRequest) async throws -> OCRResult {
-        let win = try WindowLocator.locateWindow()
+        let (_, win) = try resolveTarget(request.app)
         let raw = try await ScreenCapturer.captureRaw(window: win, scale: request.fast ? 1.0 : max(1.5, win.backingScale))
 
         if let crop = request.crop, crop.count == 4 {
@@ -185,6 +271,8 @@ public actor MirrorEngine {
     // MARK: - Target Resolution (`@ref`, `text=...`, or `(x, y)`)
 
     private func resolveTargetPoint(
+        appId: String,
+        appParam: String?,
         target: String?,
         occurrence: Int,
         x: Double?,
@@ -193,18 +281,19 @@ public actor MirrorEngine {
     ) async throws -> (x: Double, y: Double, normalized: Bool, matched: OCRItem?) {
         if let t = target, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let trimmed = t.trimmingCharacters(in: .whitespacesAndNewlines)
+            let st = store(for: appId)
             if trimmed.hasPrefix("@") || trimmed.lowercased().hasPrefix("ref=") {
-                let node = try snapshotStore.resolve(target: trimmed, occurrence: occurrence)
+                let node = try st.resolve(target: trimmed, occurrence: occurrence)
                 let item = OCRItem(text: node.text, confidence: node.confidence, box: node.box, center: node.center)
                 return (node.center.x, node.center.y, false, item)
             }
-            // For `text=...`, try cached snapshot first; if empty or not found, run a live OCR scan automatically!
-            if let cached = try? snapshotStore.resolve(target: trimmed, occurrence: occurrence) {
+            if let cached = try? st.resolve(target: trimmed, occurrence: occurrence) {
                 let item = OCRItem(text: cached.text, confidence: cached.confidence, box: cached.box, center: cached.center)
                 return (cached.center.x, cached.center.y, false, item)
             }
-            _ = try await snapshot(SnapshotOptions(fast: false, withScreenshot: false))
-            let fresh = try snapshotStore.resolve(target: trimmed, occurrence: occurrence)
+            _ = try await snapshot(SnapshotOptions(app: appParam, fast: false, withScreenshot: false))
+            let freshStore = store(for: appId)
+            let fresh = try freshStore.resolve(target: trimmed, occurrence: occurrence)
             let item = OCRItem(text: fresh.text, confidence: fresh.confidence, box: fresh.box, center: fresh.center)
             return (fresh.center.x, fresh.center.y, false, item)
         }
@@ -217,10 +306,12 @@ public actor MirrorEngine {
 
     public func click(_ request: ClickRequest) async throws -> ActionReceipt {
         let t0 = DispatchTime.now().uptimeNanoseconds
-        let win = try WindowLocator.locateWindow()
+        let (target, win) = try resolveTarget(request.app)
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
 
         let resolved = try await resolveTargetPoint(
+            appId: target.id,
+            appParam: request.app,
             target: request.target,
             occurrence: request.occurrence,
             x: request.x,
@@ -228,6 +319,7 @@ public actor MirrorEngine {
             normalized: request.normalized
         )
         let concrete = ClickRequest(
+            app: request.app,
             x: resolved.x,
             y: resolved.y,
             normalized: resolved.normalized,
@@ -236,7 +328,7 @@ public actor MirrorEngine {
             holdMs: request.holdMs
         )
         let raw = try BackgroundInput.click(window: win, request: concrete)
-        let detail = resolved.matched.map { "target=\"\($0.text)\" \(raw.detail)" } ?? raw.detail
+        let detail = resolved.matched.map { "app=\(target.id) target=\"\($0.text)\" \(raw.detail)" } ?? "app=\(target.id) \(raw.detail)"
         let base = ActionReceipt(
             ok: raw.ok,
             action: raw.action,
@@ -249,6 +341,7 @@ public actor MirrorEngine {
             matchedItem: resolved.matched
         )
         return try await finalize(
+            appParam: request.app,
             receipt: base,
             startedAtNs: t0,
             window: win,
@@ -260,14 +353,14 @@ public actor MirrorEngine {
         )
     }
 
-    /// Atomic ego-lite-style `fill`: clicks target (`@ref` / `text=...` / `(x,y)`), waits briefly for iOS keyboard focus,
-    /// optionally clears existing text, types Unicode text in background, optionally presses Enter, and observes.
     public func fill(_ request: FillRequest) async throws -> ActionReceipt {
         let t0 = DispatchTime.now().uptimeNanoseconds
-        let win = try WindowLocator.locateWindow()
+        let (target, win) = try resolveTarget(request.app)
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
 
         let resolved = try await resolveTargetPoint(
+            appId: target.id,
+            appParam: request.app,
             target: request.target,
             occurrence: request.occurrence,
             x: request.x,
@@ -276,7 +369,7 @@ public actor MirrorEngine {
         )
         let clickReceipt = try BackgroundInput.click(
             window: win,
-            request: ClickRequest(x: resolved.x, y: resolved.y, normalized: resolved.normalized, clicks: 1, holdMs: 40)
+            request: ClickRequest(app: request.app, x: resolved.x, y: resolved.y, normalized: resolved.normalized, clicks: 1, holdMs: 40)
         )
         let focusDelayNs = UInt64(max(60, min(request.focusDelayMs, 3_000))) * 1_000_000
         try await Task.sleep(nanoseconds: focusDelayNs)
@@ -284,6 +377,7 @@ public actor MirrorEngine {
         let typeReceipt = try BackgroundInput.typeText(
             window: win,
             request: TypeRequest(
+                app: request.app,
                 text: request.text,
                 pressEnter: request.pressEnter,
                 clearFirst: request.clearFirst,
@@ -295,15 +389,16 @@ public actor MirrorEngine {
         let base = ActionReceipt(
             ok: true,
             action: "fill",
-            detail: "\(label)(\(Int(round(resolved.x))),\(Int(round(resolved.y)))) len=\(request.text.count) enter=\(request.pressEnter)",
+            detail: "app=\(target.id) \(label)(\(Int(round(resolved.x))),\(Int(round(resolved.y)))) len=\(request.text.count) enter=\(request.pressEnter)",
             focusStolen: clickReceipt.focusStolen || typeReceipt.focusStolen,
             cursorMoved: clickReceipt.cursorMoved || typeReceipt.cursorMoved,
             frontmostAppBefore: clickReceipt.frontmostAppBefore,
             frontmostAppAfter: typeReceipt.frontmostAppAfter,
-            deliveryMethod: "postToPid(privateState)",
+            deliveryMethod: typeReceipt.deliveryMethod,
             matchedItem: resolved.matched
         )
         return try await finalize(
+            appParam: request.app,
             receipt: base,
             startedAtNs: t0,
             window: win,
@@ -317,10 +412,11 @@ public actor MirrorEngine {
 
     public func swipe(_ request: SwipeRequest) async throws -> ActionReceipt {
         let t0 = DispatchTime.now().uptimeNanoseconds
-        let win = try WindowLocator.locateWindow()
+        let (_, win) = try resolveTarget(request.app)
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
         let receipt = try BackgroundInput.swipe(window: win, request: request)
         return try await finalize(
+            appParam: request.app,
             receipt: receipt,
             startedAtNs: t0,
             window: win,
@@ -334,10 +430,11 @@ public actor MirrorEngine {
 
     public func scroll(_ request: ScrollRequest) async throws -> ActionReceipt {
         let t0 = DispatchTime.now().uptimeNanoseconds
-        let win = try WindowLocator.locateWindow()
+        let (target, win) = try resolveTarget(request.app)
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
-        let receipt = try BackgroundInput.scroll(window: win, request: request)
+        let receipt = try BackgroundInput.scroll(window: win, target: target, request: request)
         return try await finalize(
+            appParam: request.app,
             receipt: receipt,
             startedAtNs: t0,
             window: win,
@@ -351,10 +448,11 @@ public actor MirrorEngine {
 
     public func typeText(_ request: TypeRequest) async throws -> ActionReceipt {
         let t0 = DispatchTime.now().uptimeNanoseconds
-        let win = try WindowLocator.locateWindow()
+        let (_, win) = try resolveTarget(request.app)
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
         let receipt = try BackgroundInput.typeText(window: win, request: request)
         return try await finalize(
+            appParam: request.app,
             receipt: receipt,
             startedAtNs: t0,
             window: win,
@@ -368,10 +466,11 @@ public actor MirrorEngine {
 
     public func pressKey(_ request: KeyRequest) async throws -> ActionReceipt {
         let t0 = DispatchTime.now().uptimeNanoseconds
-        let win = try WindowLocator.locateWindow()
+        let (_, win) = try resolveTarget(request.app)
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
         let receipt = try BackgroundInput.pressKey(window: win, request: request)
         return try await finalize(
+            appParam: request.app,
             receipt: receipt,
             startedAtNs: t0,
             window: win,
@@ -386,6 +485,7 @@ public actor MirrorEngine {
     public func clickText(_ request: ClickTextRequest) async throws -> ActionReceipt {
         let selector = request.exact ? "text=\"\(request.query)\"" : "text=\(request.query)"
         return try await click(ClickRequest(
+            app: request.app,
             target: selector,
             occurrence: request.occurrence,
             clicks: request.clicks,
@@ -404,10 +504,10 @@ public actor MirrorEngine {
         let frontBefore = WindowLocator.frontmostAppName()
 
         while true {
-            let res = try await ocr(OCRRequest(query: request.query, caseSensitive: false, fast: true))
+            let res = try await ocr(OCRRequest(app: request.app, query: request.query, caseSensitive: false, fast: false))
             let found = !res.items.isEmpty
             if (!request.disappear && found) || (request.disappear && !found) {
-                let win = try WindowLocator.locateWindow()
+                let (_, win) = try resolveTarget(request.app)
                 let base = ActionReceipt(
                     ok: true,
                     action: request.disappear ? "wait_text_disappear" : "wait_text",
@@ -422,6 +522,7 @@ public actor MirrorEngine {
                     matchedItem: res.items.first
                 )
                 return try await finalize(
+                    appParam: request.app,
                     receipt: base,
                     startedAtNs: t0,
                     window: win,
@@ -443,10 +544,9 @@ public actor MirrorEngine {
         }
     }
 
-    /// Waits for the screen to visibly change from its current frame and settle into a stable state.
     public func waitForChange(_ request: WaitChangeRequest) async throws -> ActionReceipt {
         let t0 = DispatchTime.now().uptimeNanoseconds
-        let win = try WindowLocator.locateWindow()
+        let (_, win) = try resolveTarget(request.app)
         let frontBefore = WindowLocator.frontmostAppName()
         let baseline = try await ScreenCapturer.captureFingerprint(window: win)
 
@@ -468,6 +568,7 @@ public actor MirrorEngine {
             deliveryMethod: "ScreenCaptureKit+FrameDiff"
         )
         return try await finalize(
+            appParam: request.app,
             receipt: base,
             startedAtNs: t0,
             window: win,
@@ -481,7 +582,7 @@ public actor MirrorEngine {
 
     public func batch(_ request: BatchRequest) async throws -> BatchResult {
         let t0 = DispatchTime.now().uptimeNanoseconds
-        let win = try WindowLocator.locateWindow()
+        let (_, win) = try resolveTarget(request.app)
         let beforeFP: FrameDiff.Fingerprint? = request.settleAfter ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
 
         var receipts: [ActionReceipt] = []
@@ -495,6 +596,7 @@ public actor MirrorEngine {
             case "click", "tap", "long_press":
                 let hold = step.holdMs ?? (op == "long_press" ? 600 : 40)
                 receipt = try await click(ClickRequest(
+                    app: request.app,
                     target: step.target,
                     occurrence: step.occurrence ?? 0,
                     x: step.x,
@@ -509,6 +611,7 @@ public actor MirrorEngine {
                     throw MirrorUseError.invalidArgument("Batch step 'fill' requires text.")
                 }
                 receipt = try await fill(FillRequest(
+                    app: request.app,
                     target: step.target,
                     occurrence: step.occurrence ?? 0,
                     x: step.x,
@@ -524,6 +627,7 @@ public actor MirrorEngine {
                     throw MirrorUseError.invalidArgument("Batch step '\(op)' requires x1, y1, x2, y2.")
                 }
                 receipt = try await swipe(SwipeRequest(
+                    app: request.app,
                     x1: x1, y1: y1, x2: x2, y2: y2,
                     normalized: step.normalized ?? false,
                     durationMs: step.durationMs ?? 320,
@@ -532,12 +636,13 @@ public actor MirrorEngine {
                 ))
             case "scroll":
                 receipt = try await scroll(ScrollRequest(
+                    app: request.app,
                     x: step.x, y: step.y,
                     normalized: step.normalized ?? false,
                     direction: step.direction,
                     deltaX: step.deltaX ?? 0,
-                    deltaY: step.deltaY ?? -40,
-                    steps: step.steps ?? 6,
+                    deltaY: step.deltaY ?? -45,
+                    steps: step.steps ?? 8,
                     observe: .none
                 ))
             case "type":
@@ -545,6 +650,7 @@ public actor MirrorEngine {
                     throw MirrorUseError.invalidArgument("Batch step 'type' requires text.")
                 }
                 receipt = try await typeText(TypeRequest(
+                    app: request.app,
                     text: text,
                     pressEnter: step.pressEnter ?? false,
                     clearFirst: step.clearFirst ?? false,
@@ -555,6 +661,7 @@ public actor MirrorEngine {
                     throw MirrorUseError.invalidArgument("Batch step 'key' requires key.")
                 }
                 receipt = try await pressKey(KeyRequest(
+                    app: request.app,
                     key: key,
                     repeatCount: step.repeatCount ?? 1,
                     observe: .none
@@ -563,12 +670,13 @@ public actor MirrorEngine {
                 guard let query = step.query else {
                     throw MirrorUseError.invalidArgument("Batch step 'click_text' requires query.")
                 }
-                receipt = try await clickText(ClickTextRequest(query: query, occurrence: step.occurrence ?? 0, observe: .none))
+                receipt = try await clickText(ClickTextRequest(app: request.app, query: query, occurrence: step.occurrence ?? 0, observe: .none))
             case "wait_text":
                 guard let query = step.query else {
                     throw MirrorUseError.invalidArgument("Batch step 'wait_text' requires query.")
                 }
                 receipt = try await waitForText(WaitTextRequest(
+                    app: request.app,
                     query: query,
                     disappear: step.disappear ?? false,
                     timeoutMs: step.timeoutMs ?? 8_000,
@@ -576,6 +684,7 @@ public actor MirrorEngine {
                 ))
             case "wait_change":
                 receipt = try await waitForChange(WaitChangeRequest(
+                    app: request.app,
                     timeoutMs: step.timeoutMs ?? 3_500,
                     observe: .none
                 ))
@@ -605,7 +714,7 @@ public actor MirrorEngine {
             _ = await waitUntilSettled(window: win, baseline: fp, timeoutMs: 2_200, stableMs: 220, changeThreshold: 0.012)
         }
 
-        let (snap, shot) = try await collectObservation(mode: request.observe, screenshotOptions: request.screenshotOptions)
+        let (snap, shot) = try await collectObservation(appParam: request.app, mode: request.observe, screenshotOptions: request.screenshotOptions)
         let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000)
 
         return BatchResult(
@@ -665,6 +774,7 @@ public actor MirrorEngine {
     }
 
     private func collectObservation(
+        appParam: String?,
         mode: ObserveMode,
         screenshotOptions: ScreenshotOptions?
     ) async throws -> (SnapshotResult?, ScreenshotResult?) {
@@ -672,14 +782,17 @@ public actor MirrorEngine {
         case .none:
             return (nil, nil)
         case .snapshot:
-            let snap = try await snapshot(SnapshotOptions(fast: false, withScreenshot: false))
+            let snap = try await snapshot(SnapshotOptions(app: appParam, fast: false, withScreenshot: false))
             return (snap, nil)
         case .screenshot:
-            let shot = try await screenshot(screenshotOptions ?? ScreenshotOptions())
+            var opts = screenshotOptions ?? ScreenshotOptions()
+            opts.app = appParam
+            let shot = try await screenshot(opts)
             return (nil, shot)
         case .both:
-            let opts = screenshotOptions ?? ScreenshotOptions(annotate: true)
+            let opts = screenshotOptions ?? ScreenshotOptions(app: appParam, annotate: true)
             let snap = try await snapshot(SnapshotOptions(
+                app: appParam,
                 fast: false,
                 withScreenshot: true,
                 annotate: opts.annotate,
@@ -695,6 +808,7 @@ public actor MirrorEngine {
     }
 
     private func finalize(
+        appParam: String?,
         receipt: ActionReceipt,
         startedAtNs: UInt64,
         window: MirrorWindowInfo,
@@ -711,7 +825,7 @@ public actor MirrorEngine {
         if settle, let fp = beforeFP {
             _ = await waitUntilSettled(window: window, baseline: fp, timeoutMs: 2_500, stableMs: 220, changeThreshold: 0.012)
         }
-        let (snap, shot) = try await collectObservation(mode: observe, screenshotOptions: screenshotOptions)
+        let (snap, shot) = try await collectObservation(appParam: appParam, mode: observe, screenshotOptions: screenshotOptions)
         let elapsedMs = Int((DispatchTime.now().uptimeNanoseconds - startedAtNs) / 1_000_000)
 
         return ActionReceipt(
@@ -740,8 +854,24 @@ public actor MirrorEngine {
             case "ping":
                 let data = try encoder.encode(["pong": MirrorUseVersion.current])
                 return DaemonResponse(id: req.id, ok: true, resultJSON: data)
+            case "apps_list":
+                let res = listApps()
+                return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(res))
+            case "apps_discover":
+                let res = discoverApps()
+                return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(res))
+            case "apps_add":
+                guard let p = req.paramsJSON else { throw MirrorUseError.invalidArgument("Missing apps_add params") }
+                let saved = try AppRegistry.upsert(try decoder.decode(AppAddRequest.self, from: p))
+                return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(saved))
+            case "apps_remove":
+                guard let p = req.paramsJSON else { throw MirrorUseError.invalidArgument("Missing apps_remove params") }
+                let rem = try decoder.decode(AppRemoveRequest.self, from: p)
+                let removed = try AppRegistry.remove(id: rem.id)
+                return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(["removed": removed]))
             case "status":
-                let res = await status(checkScreenState: true)
+                let stReq = try req.paramsJSON.map { try decoder.decode(StatusRequest.self, from: $0) } ?? StatusRequest()
+                let res = await status(app: stReq.app, checkScreenState: true)
                 return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(res))
             case "snapshot":
                 let opts = try req.paramsJSON.map { try decoder.decode(SnapshotOptions.self, from: $0) } ?? SnapshotOptions()
@@ -799,7 +929,7 @@ public actor MirrorEngine {
                 let opts = try req.paramsJSON.map { try decoder.decode(PackListRequest.self, from: $0) } ?? PackListRequest()
                 var screenText: String? = nil
                 if opts.matchCurrentScreen {
-                    if let snap = try? await snapshot(SnapshotOptions(fast: false, withScreenshot: false)) {
+                    if let snap = try? await snapshot(SnapshotOptions(app: opts.app, fast: false, withScreenshot: false)) {
                         screenText = snap.nodes.map(\.text).joined(separator: " ")
                     }
                 }
@@ -824,6 +954,7 @@ public actor MirrorEngine {
                 }
                 let expanded = try ExperiencePackStore.expandSteps(recipe.steps, params: runReq.params)
                 let batchRes = try await batch(BatchRequest(
+                    app: runReq.app,
                     actions: expanded,
                     settleAfter: runReq.settleAfter,
                     observe: runReq.observe ?? recipe.observe

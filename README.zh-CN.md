@@ -28,6 +28,10 @@
   - `mirror_snapshot` 调用 Apple Silicon 神经网络引擎上的原生 `Vision` OCR（热态约 350ms），输出约 250 token 的结构化界面文本（按 `top_bar` / `content` / `bottom_bar` 分区）及可点击的 `@1`、`@2`… 引用编号，普通文字界面无需走慢速多模态看图。
   - 遇到纯图标/复杂排版时，可随时用 `withScreenshot: true` 叠加 **Set-of-Mark `@1..@N` 标签**、`grid: true` 坐标网格，或 `crop: [x1, y1, x2, y2]` 原生 2× Retina 局部放大。
   - 通过 `mirror_fill`、`mirror_batch` 和基于 32×64 帧差指纹的自适应动画等待（`settle: true` / `mirror_wait`），把多步操作合并进 **单次工具调用**。
+- **可扩展多应用注册表（`~/.config/iphone-mirror-use/apps.json`）**：
+  - 默认控制 **iPhone Mirroring**，同时支持用户在 `apps.json` 里自由添加任意 **Apple Silicon Mac 版 iOS App（如 BOSS直聘、猎聘、脉脉、智联招聘等）** 或其他 macOS App（参考 [`apps.example.json`](./apps.example.json)）。
+  - 既是插件式多应用路由（所有 17 个 MCP 工具与 CLI 命令均支持 `app` / `--app` 参数），也是一层显式安全白名单——Agent 只能操作你放进 `apps.json` 的 App。
+  - 每个 App 拥有独立的 `@1..@N` 快照引用表；Mac 版 iOS App 自动走 **100% 后台 `AXScroll`**（`AXScrollDownByPage` / `AXScrollUpByPage`），连滚动都完全不抢焦点、不动鼠标。
 - **可扩展的「经验包」体系（Experience Packs / Playbooks）**：
   - 类似插件/商店的 JSON 规范，存放在 `~/.config/iphone-mirror-use/packs/<app-id>.json`。
   - 支持**屏幕自动匹配**（`mirror_pack_list`）、**沉淀避坑提示与禁区**（`tips` / `dangerZones`）、**一键运行参数化配方**（`mirror_pack_run`，支持 `{{param}}` 模板变量），也支持 **Agent 在实操中自己总结并保存新经验**（`mirror_pack_save`）。

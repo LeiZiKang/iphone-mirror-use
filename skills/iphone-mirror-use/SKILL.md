@@ -5,7 +5,14 @@ description: Non-intrusive, background macOS iPhone Mirroring automation for AI 
 
 # iphone-mirror-use
 
-Control macOS **iPhone Mirroring** (`com.apple.ScreenContinuity`) silently in the background — without moving the user's physical mouse cursor or stealing keyboard focus.
+Control macOS **iPhone Mirroring** (`com.apple.ScreenContinuity`) **and any user-registered Mac / iOS-on-Mac apps** (`~/.config/iphone-mirror-use/apps.json`) silently in the background — without moving the user's physical mouse cursor or stealing keyboard focus.
+
+## Multi-App Registry (`apps.json`)
+
+- Call `mirror_apps(action: "list")` (or `mirror-use app list`) to see all user-allowed target apps and their live status.
+- Call `mirror_apps(action: "discover")` to list currently running Mac / iOS-on-Mac windows and register new ones via `mirror_apps(action: "add", ...)` or editing `~/.config/iphone-mirror-use/apps.json`.
+- Pass `app: "<id|alias>"` (MCP) or `--app <id|alias>` (CLI) to any command (`snapshot`, `screenshot`, `click`, `fill`, `type`, `key`, `scroll`, `swipe`, `wait`, `batch`, `pack_*`). Defaults to `iphone-mirroring`.
+- Each app keeps its own independent `@1..@N` snapshot ref table. Mac / iOS-on-Mac (`UIKitForMac`) apps automatically use 100% background `AXScroll` (`AXScrollDownByPage` / `AXScrollUpByPage`) with zero focus/cursor stealing.
 
 ## First Step
 

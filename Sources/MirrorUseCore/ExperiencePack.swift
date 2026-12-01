@@ -85,8 +85,10 @@ public struct PackSummary: Codable, Sendable {
 }
 
 public struct PackListRequest: Codable, Sendable {
+    public var app: String?
     public var matchCurrentScreen: Bool
-    public init(matchCurrentScreen: Bool = false) {
+    public init(app: String? = nil, matchCurrentScreen: Bool = false) {
+        self.app = app
         self.matchCurrentScreen = matchCurrentScreen
     }
 }
@@ -131,6 +133,7 @@ public struct PackSaveRequest: Codable, Sendable {
 }
 
 public struct PackRunRequest: Codable, Sendable {
+    public var app: String?
     public var packId: String
     public var recipeId: String
     public var params: [String: String]
@@ -138,12 +141,14 @@ public struct PackRunRequest: Codable, Sendable {
     public var observe: ObserveMode?
 
     public init(
+        app: String? = nil,
         packId: String,
         recipeId: String,
         params: [String: String] = [:],
         settleAfter: Bool = true,
         observe: ObserveMode? = nil
     ) {
+        self.app = app
         self.packId = packId
         self.recipeId = recipeId
         self.params = params

@@ -92,13 +92,41 @@ final class MCPServer {
     private func handleToolCall(name: String, args: [String: Any], decoder: JSONDecoder) async -> [String: Any] {
         do {
             switch name {
+            case "mirror_apps":
+                let action = (stringArg(args, "action") ?? "list").lowercased()
+                switch action {
+                case "list":
+                    let data = try await executor.call(method: "apps_list", params: nil as [String: String]?)
+                    let list = try decoder.decode([AppStatusEntry].self, from: data)
+                    return textResult(prettyJSON(list))
+                case "discover":
+                    let data = try await executor.call(method: "apps_discover", params: nil as [String: String]?)
+                    let list = try decoder.decode([DiscoveredAppEntry].self, from: data)
+                    return textResult(prettyJSON(list))
+                case "add":
+                    let rawData = try JSONSerialization.data(withJSONObject: args)
+                    let req = try decoder.decode(AppAddRequest.self, from: rawData)
+                    let data = try await executor.call(method: "apps_add", params: req)
+                    let saved = try decoder.decode(AppTargetConfig.self, from: data)
+                    return textResult(prettyJSON(saved))
+                case "remove":
+                    guard let id = stringArg(args, "id") else {
+                        throw MirrorUseError.invalidArgument("mirror_apps(action='remove') requires 'id'.")
+                    }
+                    let data = try await executor.call(method: "apps_remove", params: AppRemoveRequest(id: id))
+                    return textResult(String(data: data, encoding: .utf8) ?? "{}")
+                default:
+                    throw MirrorUseError.invalidArgument("Unknown mirror_apps action '\(action)'. Use list|discover|add|remove.")
+                }
+
             case "mirror_status":
-                let data = try await executor.call(method: "status", params: nil as [String: String]?)
+                let data = try await executor.call(method: "status", params: StatusRequest(app: stringArg(args, "app")))
                 let status = try decoder.decode(StatusResponse.self, from: data)
                 return textResult(prettyJSON(status))
 
             case "mirror_snapshot":
                 let opts = SnapshotOptions(
+                    app: stringArg(args, "app"),
                     fast: boolArg(args, "fast", default: false),
                     withScreenshot: boolArg(args, "withScreenshot", default: false),
                     annotate: boolArg(args, "annotate", default: true),
@@ -115,6 +143,7 @@ final class MCPServer {
 
             case "mirror_screenshot":
                 let opts = ScreenshotOptions(
+                    app: stringArg(args, "app"),
                     scale: doubleArg(args, "scale", default: 1.0),
                     format: stringArg(args, "format") ?? "jpeg",
                     quality: doubleArg(args, "quality", default: 0.78),
@@ -132,6 +161,7 @@ final class MCPServer {
 
             case "mirror_click":
                 let req = ClickRequest(
+                    app: stringArg(args, "app"),
                     target: stringArg(args, "target"),
                     occurrence: intArg(args, "occurrence", default: 0),
                     x: optDoubleArg(args, "x"),
@@ -154,6 +184,7 @@ final class MCPServer {
                     throw MirrorUseError.invalidArgument("mirror_fill requires 'text'.")
                 }
                 let req = FillRequest(
+                    app: stringArg(args, "app"),
                     target: stringArg(args, "target"),
                     occurrence: intArg(args, "occurrence", default: 0),
                     x: optDoubleArg(args, "x"),
@@ -178,6 +209,7 @@ final class MCPServer {
                     throw MirrorUseError.invalidArgument("mirror_type requires 'text'.")
                 }
                 let req = TypeRequest(
+                    app: stringArg(args, "app"),
                     text: text,
                     pressEnter: boolArg(args, "pressEnter", default: false),
                     clearFirst: boolArg(args, "clearFirst", default: false),
@@ -196,6 +228,7 @@ final class MCPServer {
                     throw MirrorUseError.invalidArgument("mirror_key requires 'key'.")
                 }
                 let req = KeyRequest(
+                    app: stringArg(args, "app"),
                     key: key,
                     repeatCount: intArg(args, "repeatCount", default: 1),
                     waitAfterMs: intArg(args, "waitAfterMs", default: 0),
@@ -209,6 +242,7 @@ final class MCPServer {
 
             case "mirror_scroll":
                 let req = ScrollRequest(
+                    app: stringArg(args, "app"),
                     x: optDoubleArg(args, "x"),
                     y: optDoubleArg(args, "y"),
                     normalized: boolArg(args, "normalized", default: false),
@@ -218,7 +252,7 @@ final class MCPServer {
                     steps: intArg(args, "steps", default: 8),
                     stepDelayMs: intArg(args, "stepDelayMs", default: 14),
                     usePhase: boolArg(args, "usePhase", default: false),
-                    allowFocusFallback: boolArg(args, "allowFocusFallback", default: true),
+                    allowFocusFallback: args["allowFocusFallback"] as? Bool,
                     waitAfterMs: intArg(args, "waitAfterMs", default: 0),
                     settle: boolArg(args, "settle", default: false),
                     observe: parseObserve(stringArg(args, "observe"), default: .snapshot),
@@ -236,6 +270,7 @@ final class MCPServer {
                     throw MirrorUseError.invalidArgument("mirror_swipe requires x1, y1, x2, y2.")
                 }
                 let req = SwipeRequest(
+                    app: stringArg(args, "app"),
                     x1: x1, y1: y1, x2: x2, y2: y2,
                     normalized: boolArg(args, "normalized", default: false),
                     durationMs: intArg(args, "durationMs", default: 320),
@@ -251,6 +286,7 @@ final class MCPServer {
 
             case "mirror_ocr":
                 let req = OCRRequest(
+                    app: stringArg(args, "app"),
                     query: stringArg(args, "query"),
                     caseSensitive: boolArg(args, "caseSensitive", default: false),
                     fast: boolArg(args, "fast", default: false),
@@ -263,6 +299,7 @@ final class MCPServer {
             case "mirror_wait":
                 if let query = stringArg(args, "query"), !query.isEmpty {
                     let req = WaitTextRequest(
+                        app: stringArg(args, "app"),
                         query: query,
                         disappear: boolArg(args, "disappear", default: false),
                         timeoutMs: intArg(args, "timeoutMs", default: 10_000),
@@ -275,6 +312,7 @@ final class MCPServer {
                     return receiptContent(receipt)
                 } else {
                     let req = WaitChangeRequest(
+                        app: stringArg(args, "app"),
                         timeoutMs: intArg(args, "timeoutMs", default: 4_000),
                         stableMs: intArg(args, "stableMs", default: 250),
                         changeThreshold: doubleArg(args, "changeThreshold", default: 0.012),
@@ -294,7 +332,10 @@ final class MCPServer {
                 return batchContent(res)
 
             case "mirror_pack_list":
-                let req = PackListRequest(matchCurrentScreen: boolArg(args, "matchCurrentScreen", default: true))
+                let req = PackListRequest(
+                    app: stringArg(args, "app"),
+                    matchCurrentScreen: boolArg(args, "matchCurrentScreen", default: true)
+                )
                 let data = try await executor.call(method: "pack_list", params: req)
                 let packs = try decoder.decode([PackSummary].self, from: data)
                 return textResult(prettyJSON(packs))
@@ -321,6 +362,7 @@ final class MCPServer {
                 }
                 let paramsDict = (args["params"] as? [String: String]) ?? [:]
                 let req = PackRunRequest(
+                    app: stringArg(args, "app"),
                     packId: packId,
                     recipeId: recipeId,
                     params: paramsDict,
@@ -505,11 +547,33 @@ final class MCPServer {
 
     // MARK: - Tool Schemas
 
-    static let toolDefinitions: [[String: Any]] = [
+    static let toolDefinitions: [[String: Any]] = {
+        let appProp: [String: Any] = [
+            "type": "string",
+            "description": "Target app ID or alias from ~/.config/iphone-mirror-use/apps.json (default: 'iphone-mirroring'; e.g. 'boss', 'liepin', 'maimai', 'zhilian').",
+        ]
+        var base: [[String: Any]] = [
+        [
+            "name": "mirror_apps",
+            "description": "Manage the extensible user-configured app registry (~/.config/iphone-mirror-use/apps.json). List configured apps + live window status, discover running Mac/iOS-on-Mac apps, or register/remove allowed target apps.",
+            "inputSchema": [
+                "type": "object",
+                "properties": [
+                    "action": ["type": "string", "enum": ["list", "discover", "add", "remove"], "description": "Default 'list'."],
+                    "id": ["type": "string", "description": "Short app ID for add/remove (e.g. 'boss', 'liepin')."],
+                    "name": ["type": "string", "description": "Display name for add."],
+                    "bundleId": ["type": "string", "description": "macOS Bundle ID for add."],
+                    "aliases": ["type": "array", "items": ["type": "string"]],
+                    "kind": ["type": "string", "enum": ["iphone_mirroring", "ios_on_mac", "macos_app"]],
+                    "scrollMode": ["type": "string", "enum": ["auto", "background", "micro_burst"]],
+                    "defaultPackId": ["type": "string"],
+                ],
+            ],
+        ],
         [
             "name": "mirror_status",
-            "description": "Inspect macOS iPhone Mirroring window bounds, permissions (Accessibility & Screen Recording), safe tap Y limit, and screen state (ready/locked/in_use/paused) without stealing focus.",
-            "inputSchema": ["type": "object", "properties": [:]],
+            "description": "Inspect window bounds, permissions (Accessibility & Screen Recording), safe tap Y limit, and screen state for iPhone Mirroring or any registered app in apps.json without stealing focus.",
+            "inputSchema": ["type": "object", "properties": ["app": appProp]],
         ],
         [
             "name": "mirror_snapshot",
@@ -792,4 +856,21 @@ final class MCPServer {
             ],
         ],
     ]
+        // Automatically attach the optional `app` parameter to every action/observation tool schema.
+        let appTools: Set<String> = [
+            "mirror_snapshot", "mirror_screenshot", "mirror_click", "mirror_fill",
+            "mirror_type", "mirror_key", "mirror_scroll", "mirror_swipe",
+            "mirror_ocr", "mirror_wait", "mirror_batch", "mirror_pack_list", "mirror_pack_run",
+        ]
+        for idx in base.indices {
+            if let name = base[idx]["name"] as? String, appTools.contains(name),
+               var schema = base[idx]["inputSchema"] as? [String: Any],
+               var props = schema["properties"] as? [String: Any] {
+                props["app"] = appProp
+                schema["properties"] = props
+                base[idx]["inputSchema"] = schema
+            }
+        }
+        return base
+    }()
 }

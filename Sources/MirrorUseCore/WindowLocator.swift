@@ -24,15 +24,34 @@ public enum WindowLocator {
         CGEvent(source: nil)?.location
     }
 
-    public static func runningApplication() -> NSRunningApplication? {
-        NSRunningApplication.runningApplications(withBundleIdentifier: MirrorUseVersion.bundleIdentifier).first
+    public static func runningApplication(for target: AppTargetConfig = .iphoneMirroringDefault) -> NSRunningApplication? {
+        if let bid = target.bundleId, !bid.isEmpty {
+            if let exact = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first {
+                return exact
+            }
+        }
+        let all = NSWorkspace.shared.runningApplications
+        for name in target.processNames {
+            if let match = all.first(where: {
+                ($0.localizedName?.caseInsensitiveCompare(name) == .orderedSame)
+                    || ($0.executableURL?.lastPathComponent.caseInsensitiveCompare(name) == .orderedSame)
+            }) {
+                return match
+            }
+        }
+        return nil
     }
 
-    /// Locates the main iPhone Mirroring window without activating or raising it.
-    /// Searches all windows (including occluded/background windows) belonging to `com.apple.ScreenContinuity`.
-    public static func locateWindow() throws -> MirrorWindowInfo {
-        guard let app = runningApplication() else {
-            throw MirrorUseError.notRunning
+    /// Locates the main window for the specified registered app without activating or raising it.
+    /// Searches all layer-0 windows (including occluded/background windows).
+    public static func locateWindow(for target: AppTargetConfig = .iphoneMirroringDefault) throws -> MirrorWindowInfo {
+        guard let app = runningApplication(for: target) else {
+            if target.kind == .iphoneMirroring {
+                throw MirrorUseError.notRunning
+            }
+            throw MirrorUseError.invalidArgument(
+                "App '\(target.name)' (\(target.id)) is not running. Launch it first."
+            )
         }
         let pid = app.processIdentifier
         let isFrontmost = (NSWorkspace.shared.frontmostApplication?.processIdentifier == pid)
@@ -62,12 +81,11 @@ public enum WindowLocator {
                   let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else {
                 continue
             }
-            // Ignore tiny utility/popover windows; real iPhone Mirroring window is at least ~200x400.
             guard rect.width >= 150, rect.height >= 200 else { continue }
 
             let winID = (entry[kCGWindowNumber as String] as? UInt32)
                 ?? UInt32((entry[kCGWindowNumber as String] as? Int) ?? 0)
-            let title = (entry[kCGWindowName as String] as? String) ?? "iPhone Mirroring"
+            let title = (entry[kCGWindowName as String] as? String) ?? target.name
             let onScreen = (entry[kCGWindowIsOnscreen as String] as? Bool) ?? false
 
             candidates.append(Candidate(
@@ -79,7 +97,6 @@ public enum WindowLocator {
             ))
         }
 
-        // Prefer on-screen normal window with the largest area, falling back to largest layer-0 window.
         guard let best = candidates.sorted(by: { lhs, rhs in
             if lhs.isOnScreen != rhs.isOnScreen { return lhs.isOnScreen }
             return lhs.area > rhs.area
@@ -89,6 +106,9 @@ public enum WindowLocator {
 
         let scale = backingScaleFactor(for: best.frame)
         return MirrorWindowInfo(
+            appId: target.id,
+            appName: target.name,
+            bundleId: app.bundleIdentifier ?? target.bundleId,
             pid: pid,
             windowID: best.windowID,
             title: best.title,
@@ -106,7 +126,6 @@ public enum WindowLocator {
 
     public static func backingScaleFactor(for cgRect: CGRect) -> Double {
         let center = CGPoint(x: cgRect.midX, y: cgRect.midY)
-        // CoreGraphics uses top-left origin on primary display; convert to AppKit bottom-left for NSScreen lookup.
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
         let appKitPoint = CGPoint(x: center.x, y: primaryHeight - center.y)
         for screen in NSScreen.screens {
@@ -135,7 +154,7 @@ public enum WindowLocator {
         } else {
             guard x >= 0, x <= window.frame.width, y >= 0, y <= window.frame.height else {
                 throw MirrorUseError.invalidArgument(
-                    "Coordinate (\(x), \(y)) is outside iPhone Mirroring window (\(Int(window.frame.width))x\(Int(window.frame.height)))."
+                    "Coordinate (\(x), \(y)) is outside \(window.appName) window (\(Int(window.frame.width))x\(Int(window.frame.height)))."
                 )
             }
             localX = x

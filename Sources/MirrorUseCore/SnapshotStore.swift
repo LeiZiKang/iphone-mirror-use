@@ -36,6 +36,7 @@ public struct SnapshotNode: Codable, Equatable, Sendable {
 }
 
 public struct SnapshotOptions: Codable, Sendable {
+    public var app: String?
     public var fast: Bool
     public var withScreenshot: Bool
     public var annotate: Bool
@@ -47,6 +48,7 @@ public struct SnapshotOptions: Codable, Sendable {
     public var includeBase64: Bool
 
     public init(
+        app: String? = nil,
         fast: Bool = false,
         withScreenshot: Bool = false,
         annotate: Bool = true,
@@ -57,6 +59,7 @@ public struct SnapshotOptions: Codable, Sendable {
         outPath: String? = nil,
         includeBase64: Bool = true
     ) {
+        self.app = app
         self.fast = fast
         self.withScreenshot = withScreenshot
         self.annotate = annotate
@@ -70,6 +73,8 @@ public struct SnapshotOptions: Codable, Sendable {
 }
 
 public struct SnapshotResult: Codable, Sendable {
+    public let appId: String
+    public let appName: String
     public let snapshotId: Int
     public let capturedAt: String
     public let windowWidth: Double
@@ -84,6 +89,8 @@ public struct SnapshotResult: Codable, Sendable {
     public let elapsedMs: Int
 
     public init(
+        appId: String = "iphone-mirroring",
+        appName: String = "iPhone Mirroring",
         snapshotId: Int,
         capturedAt: String,
         windowWidth: Double,
@@ -96,6 +103,8 @@ public struct SnapshotResult: Codable, Sendable {
         screenshot: ScreenshotResult?,
         elapsedMs: Int
     ) {
+        self.appId = appId
+        self.appName = appName
         self.snapshotId = snapshotId
         self.capturedAt = capturedAt
         self.windowWidth = windowWidth
@@ -111,9 +120,9 @@ public struct SnapshotResult: Codable, Sendable {
     }
 }
 
-/// Holds the active snapshot's `@1..@N` ref table and builds compact ego-lite-style semantic snapshots.
-/// Persists the latest ref table to a user-only cache file (`0600`) so even stateless `--direct` CLI calls
-/// can resolve `@ref` handles seamlessly across invocations.
+/// Holds the active snapshot's `@1..@N` ref table for one app and builds compact ego-lite-style semantic snapshots.
+/// Persists the latest ref table per app ID to a user-only cache file (`0600`) so stateless `--direct` CLI calls
+/// resolve `@ref` handles seamlessly without colliding across apps.
 public struct SnapshotStore: Sendable {
     private struct PersistedSnapshot: Codable {
         let snapshotId: Int
@@ -122,18 +131,20 @@ public struct SnapshotStore: Sendable {
         let nodes: [SnapshotNode]
     }
 
-    public static var cacheFilePath: String {
-        "/tmp/iphone-mirror-use-\(getuid())-snapshot.json"
-    }
-
+    public let appId: String
     private(set) public var currentSnapshotId: Int = 0
     private(set) public var nodes: [SnapshotNode] = []
     private(set) public var windowWidth: Double = 0
     private(set) public var windowHeight: Double = 0
 
-    public init(loadPersisted: Bool = false) {
+    public var cacheFilePath: String {
+        "/tmp/iphone-mirror-use-\(getuid())-snapshot-\(appId).json"
+    }
+
+    public init(appId: String = "iphone-mirroring", loadPersisted: Bool = false) {
+        self.appId = appId
         if loadPersisted,
-           let data = try? Data(contentsOf: URL(fileURLWithPath: Self.cacheFilePath)),
+           let data = try? Data(contentsOf: URL(fileURLWithPath: "/tmp/iphone-mirror-use-\(getuid())-snapshot-\(appId).json")),
            let saved = try? JSONDecoder().decode(PersistedSnapshot.self, from: data) {
             self.currentSnapshotId = saved.snapshotId
             self.windowWidth = saved.windowWidth
@@ -150,14 +161,16 @@ public struct SnapshotStore: Sendable {
             nodes: nodes
         )
         guard let data = try? JSONEncoder().encode(payload) else { return }
-        let url = URL(fileURLWithPath: Self.cacheFilePath)
+        let path = cacheFilePath
+        let url = URL(fileURLWithPath: path)
         try? data.write(to: url, options: .atomic)
-        chmod(Self.cacheFilePath, 0o600)
+        chmod(path, 0o600)
     }
 
     public mutating func build(
         from ocr: OCRResult,
         window: MirrorWindowInfo,
+        homeIndicatorInset: Double = 34.0,
         screenshot: ScreenshotResult? = nil,
         elapsedMs: Int,
         persistToDisk: Bool = true
@@ -165,7 +178,7 @@ public struct SnapshotStore: Sendable {
         currentSnapshotId += 1
         windowWidth = window.frame.width
         windowHeight = window.frame.height
-        let safeMaxY = max(0, window.frame.height - 34.0)
+        let safeMaxY = max(0, window.frame.height - homeIndicatorInset)
         let topCutoff = window.frame.height * 0.155
         let bottomCutoff = window.frame.height * 0.875
 
@@ -197,6 +210,7 @@ public struct SnapshotStore: Sendable {
         }
 
         let formatted = Self.formatSnapshot(
+            appId: window.appId,
             snapshotId: currentSnapshotId,
             windowWidth: window.frame.width,
             windowHeight: window.frame.height,
@@ -208,6 +222,8 @@ public struct SnapshotStore: Sendable {
 
         let iso = ISO8601DateFormatter().string(from: Date())
         return SnapshotResult(
+            appId: window.appId,
+            appName: window.appName,
             snapshotId: currentSnapshotId,
             capturedAt: iso,
             windowWidth: window.frame.width,
@@ -270,6 +286,7 @@ public struct SnapshotStore: Sendable {
     }
 
     public static func formatSnapshot(
+        appId: String = "iphone-mirroring",
         snapshotId: Int,
         windowWidth: Double,
         windowHeight: Double,
@@ -279,7 +296,7 @@ public struct SnapshotStore: Sendable {
         nodes: [SnapshotNode]
     ) -> String {
         var lines: [String] = []
-        lines.append("[snapshot #\(snapshotId) | \(Int(round(windowWidth)))x\(Int(round(windowHeight))) | state=\(screenState.rawValue) | safe_y<=\(Int(round(safeMaxY))) | nodes=\(nodes.count)]")
+        lines.append("[snapshot #\(snapshotId) | app=\(appId) | \(Int(round(windowWidth)))x\(Int(round(windowHeight))) | state=\(screenState.rawValue) | safe_y<=\(Int(round(safeMaxY))) | nodes=\(nodes.count)]")
         if let hint = stateHint, !hint.isEmpty {
             lines.append("! \(hint)")
         }

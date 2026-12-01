@@ -1,0 +1,28 @@
+{
+  "defaultApp": "iphone-mirroring",
+  "apps": [
+    {
+      "id": "iphone-mirroring",
+      "name": "iPhone Mirroring",
+      "aliases": ["mirror", "iphone", "screen-continuity"],
+      "bundleId": "com.apple.ScreenContinuity",
+      "processNames": ["iPhone Mirroring"],
+      "windowOwnerNames": ["iPhone Mirroring"],
+      "kind": "iphone_mirroring",
+      "homeIndicatorInset": 34,
+      "scrollMode": "micro_burst",
+      "defaultPackId": "ios-system"
+    },
+    {
+      "id": "my-ios-app",
+      "name": "Example iOS App on Mac",
+      "aliases": ["example"],
+      "bundleId": "com.example.iosapp",
+      "processNames": ["ExampleApp"],
+      "windowOwnerNames": ["ExampleApp"],
+      "kind": "ios_on_mac",
+      "homeIndicatorInset": 0,
+      "scrollMode": "auto"
+    }
+  ]
+}

@@ -35,8 +35,9 @@ enum SkillGuide {
 
     ```bash
     mirror-use doctor
-    mirror-use status
-    mirror-use snapshot [--with-screenshot /tmp/snap.jpg] [--annotate]
+    mirror-use app list | discover | add <id> --name "<Name>" --bundle "<bundleId>"
+    mirror-use status [--app <id>]
+    mirror-use snapshot [--app <id>] [--with-screenshot /tmp/snap.jpg] [--annotate]
     mirror-use screenshot --out /tmp/screen.jpg [--scale 1.0] [--grid] [--crop x1,y1,x2,y2]
     mirror-use click --target @6 [--settle] [--observe snapshot]
     mirror-use click 200 420 [--clicks 2] [--hold-ms 600]

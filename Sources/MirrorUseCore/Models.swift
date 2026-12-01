@@ -61,6 +61,9 @@ public enum ObserveMode: String, Codable, Sendable {
 }
 
 public struct MirrorWindowInfo: Codable, Equatable, Sendable {
+    public let appId: String
+    public let appName: String
+    public let bundleId: String?
     public let pid: Int32
     public let windowID: UInt32
     public let title: String
@@ -70,6 +73,9 @@ public struct MirrorWindowInfo: Codable, Equatable, Sendable {
     public let isFrontmost: Bool
 
     public init(
+        appId: String = "iphone-mirroring",
+        appName: String = "iPhone Mirroring",
+        bundleId: String? = MirrorUseVersion.bundleIdentifier,
         pid: Int32,
         windowID: UInt32,
         title: String,
@@ -78,6 +84,9 @@ public struct MirrorWindowInfo: Codable, Equatable, Sendable {
         isOnScreen: Bool,
         isFrontmost: Bool
     ) {
+        self.appId = appId
+        self.appName = appName
+        self.bundleId = bundleId
         self.pid = pid
         self.windowID = windowID
         self.title = title
@@ -88,9 +97,16 @@ public struct MirrorWindowInfo: Codable, Equatable, Sendable {
     }
 }
 
+public struct StatusRequest: Codable, Sendable {
+    public var app: String?
+    public init(app: String? = nil) { self.app = app }
+}
+
 public struct StatusResponse: Codable, Sendable {
     public let version: String
     public let mode: String
+    public let appId: String
+    public let appName: String
     public let running: Bool
     public let screenState: MirrorScreenState
     public let stateHint: String?
@@ -102,6 +118,8 @@ public struct StatusResponse: Codable, Sendable {
     public init(
         version: String = MirrorUseVersion.current,
         mode: String,
+        appId: String = "iphone-mirroring",
+        appName: String = "iPhone Mirroring",
         running: Bool,
         screenState: MirrorScreenState,
         stateHint: String? = nil,
@@ -112,6 +130,8 @@ public struct StatusResponse: Codable, Sendable {
     ) {
         self.version = version
         self.mode = mode
+        self.appId = appId
+        self.appName = appName
         self.running = running
         self.screenState = screenState
         self.stateHint = stateHint
@@ -123,6 +143,7 @@ public struct StatusResponse: Codable, Sendable {
 }
 
 public struct ScreenshotOptions: Codable, Sendable {
+    public var app: String?
     public var scale: Double
     public var format: String
     public var quality: Double
@@ -135,6 +156,7 @@ public struct ScreenshotOptions: Codable, Sendable {
     public var detectState: Bool
 
     public init(
+        app: String? = nil,
         scale: Double = 1.0,
         format: String = "jpeg",
         quality: Double = 0.78,
@@ -146,6 +168,7 @@ public struct ScreenshotOptions: Codable, Sendable {
         includeBase64: Bool = true,
         detectState: Bool = false
     ) {
+        self.app = app
         self.scale = scale
         self.format = format
         self.quality = quality
@@ -296,6 +319,7 @@ public struct ActionReceipt: Codable, Sendable {
 }
 
 public struct ClickRequest: Codable, Sendable {
+    public var app: String?
     /// Optional semantic target: `@3`, `ref=3`, `text=Sign in`, `text="Exact"`. Takes precedence over x/y.
     public var target: String?
     public var occurrence: Int
@@ -311,6 +335,7 @@ public struct ClickRequest: Codable, Sendable {
     public var screenshotOptions: ScreenshotOptions?
 
     public init(
+        app: String? = nil,
         target: String? = nil,
         occurrence: Int = 0,
         x: Double? = nil,
@@ -324,6 +349,7 @@ public struct ClickRequest: Codable, Sendable {
         observe: ObserveMode = .none,
         screenshotOptions: ScreenshotOptions? = nil
     ) {
+        self.app = app
         self.target = target
         self.occurrence = occurrence
         self.x = x
@@ -340,6 +366,7 @@ public struct ClickRequest: Codable, Sendable {
 }
 
 public struct FillRequest: Codable, Sendable {
+    public var app: String?
     public var target: String?
     public var occurrence: Int
     public var x: Double?
@@ -356,6 +383,7 @@ public struct FillRequest: Codable, Sendable {
     public var screenshotOptions: ScreenshotOptions?
 
     public init(
+        app: String? = nil,
         target: String? = nil,
         occurrence: Int = 0,
         x: Double? = nil,
@@ -371,6 +399,7 @@ public struct FillRequest: Codable, Sendable {
         observe: ObserveMode = .none,
         screenshotOptions: ScreenshotOptions? = nil
     ) {
+        self.app = app
         self.target = target
         self.occurrence = occurrence
         self.x = x
@@ -389,6 +418,7 @@ public struct FillRequest: Codable, Sendable {
 }
 
 public struct SwipeRequest: Codable, Sendable {
+    public var app: String?
     public var x1: Double
     public var y1: Double
     public var x2: Double
@@ -402,6 +432,7 @@ public struct SwipeRequest: Codable, Sendable {
     public var screenshotOptions: ScreenshotOptions?
 
     public init(
+        app: String? = nil,
         x1: Double,
         y1: Double,
         x2: Double,
@@ -414,6 +445,7 @@ public struct SwipeRequest: Codable, Sendable {
         observe: ObserveMode = .none,
         screenshotOptions: ScreenshotOptions? = nil
     ) {
+        self.app = app
         self.x1 = x1
         self.y1 = y1
         self.x2 = x2
@@ -429,6 +461,7 @@ public struct SwipeRequest: Codable, Sendable {
 }
 
 public struct ScrollRequest: Codable, Sendable {
+    public var app: String?
     public var x: Double?
     public var y: Double?
     public var normalized: Bool
@@ -438,13 +471,14 @@ public struct ScrollRequest: Codable, Sendable {
     public var steps: Int
     public var stepDelayMs: Int
     public var usePhase: Bool
-    public var allowFocusFallback: Bool
+    public var allowFocusFallback: Bool?
     public var waitAfterMs: Int
     public var settle: Bool
     public var observe: ObserveMode
     public var screenshotOptions: ScreenshotOptions?
 
     public init(
+        app: String? = nil,
         x: Double? = nil,
         y: Double? = nil,
         normalized: Bool = false,
@@ -454,12 +488,13 @@ public struct ScrollRequest: Codable, Sendable {
         steps: Int = 8,
         stepDelayMs: Int = 14,
         usePhase: Bool = false,
-        allowFocusFallback: Bool = true,
+        allowFocusFallback: Bool? = nil,
         waitAfterMs: Int = 0,
         settle: Bool = false,
         observe: ObserveMode = .none,
         screenshotOptions: ScreenshotOptions? = nil
     ) {
+        self.app = app
         self.x = x
         self.y = y
         self.normalized = normalized
@@ -478,6 +513,7 @@ public struct ScrollRequest: Codable, Sendable {
 }
 
 public struct TypeRequest: Codable, Sendable {
+    public var app: String?
     public var text: String
     public var pressEnter: Bool
     public var clearFirst: Bool
@@ -488,6 +524,7 @@ public struct TypeRequest: Codable, Sendable {
     public var screenshotOptions: ScreenshotOptions?
 
     public init(
+        app: String? = nil,
         text: String,
         pressEnter: Bool = false,
         clearFirst: Bool = false,
@@ -497,6 +534,7 @@ public struct TypeRequest: Codable, Sendable {
         observe: ObserveMode = .none,
         screenshotOptions: ScreenshotOptions? = nil
     ) {
+        self.app = app
         self.text = text
         self.pressEnter = pressEnter
         self.clearFirst = clearFirst
@@ -509,6 +547,7 @@ public struct TypeRequest: Codable, Sendable {
 }
 
 public struct KeyRequest: Codable, Sendable {
+    public var app: String?
     public var key: String
     public var repeatCount: Int
     public var waitAfterMs: Int
@@ -517,6 +556,7 @@ public struct KeyRequest: Codable, Sendable {
     public var screenshotOptions: ScreenshotOptions?
 
     public init(
+        app: String? = nil,
         key: String,
         repeatCount: Int = 1,
         waitAfterMs: Int = 0,
@@ -524,6 +564,7 @@ public struct KeyRequest: Codable, Sendable {
         observe: ObserveMode = .none,
         screenshotOptions: ScreenshotOptions? = nil
     ) {
+        self.app = app
         self.key = key
         self.repeatCount = repeatCount
         self.waitAfterMs = waitAfterMs
@@ -534,12 +575,14 @@ public struct KeyRequest: Codable, Sendable {
 }
 
 public struct OCRRequest: Codable, Sendable {
+    public var app: String?
     public var query: String?
     public var caseSensitive: Bool
     public var fast: Bool
     public var crop: [Double]?
 
-    public init(query: String? = nil, caseSensitive: Bool = false, fast: Bool = false, crop: [Double]? = nil) {
+    public init(app: String? = nil, query: String? = nil, caseSensitive: Bool = false, fast: Bool = false, crop: [Double]? = nil) {
+        self.app = app
         self.query = query
         self.caseSensitive = caseSensitive
         self.fast = fast
@@ -548,6 +591,7 @@ public struct OCRRequest: Codable, Sendable {
 }
 
 public struct ClickTextRequest: Codable, Sendable {
+    public var app: String?
     public var query: String
     public var exact: Bool
     public var occurrence: Int
@@ -559,6 +603,7 @@ public struct ClickTextRequest: Codable, Sendable {
     public var screenshotOptions: ScreenshotOptions?
 
     public init(
+        app: String? = nil,
         query: String,
         exact: Bool = false,
         occurrence: Int = 0,
@@ -569,6 +614,7 @@ public struct ClickTextRequest: Codable, Sendable {
         observe: ObserveMode = .none,
         screenshotOptions: ScreenshotOptions? = nil
     ) {
+        self.app = app
         self.query = query
         self.exact = exact
         self.occurrence = occurrence
@@ -582,6 +628,7 @@ public struct ClickTextRequest: Codable, Sendable {
 }
 
 public struct WaitTextRequest: Codable, Sendable {
+    public var app: String?
     public var query: String
     public var disappear: Bool
     public var timeoutMs: Int
@@ -590,6 +637,7 @@ public struct WaitTextRequest: Codable, Sendable {
     public var screenshotOptions: ScreenshotOptions?
 
     public init(
+        app: String? = nil,
         query: String,
         disappear: Bool = false,
         timeoutMs: Int = 10_000,
@@ -597,6 +645,7 @@ public struct WaitTextRequest: Codable, Sendable {
         observe: ObserveMode = .snapshot,
         screenshotOptions: ScreenshotOptions? = nil
     ) {
+        self.app = app
         self.query = query
         self.disappear = disappear
         self.timeoutMs = timeoutMs
@@ -607,6 +656,7 @@ public struct WaitTextRequest: Codable, Sendable {
 }
 
 public struct WaitChangeRequest: Codable, Sendable {
+    public var app: String?
     public var timeoutMs: Int
     public var stableMs: Int
     public var changeThreshold: Double
@@ -614,12 +664,14 @@ public struct WaitChangeRequest: Codable, Sendable {
     public var screenshotOptions: ScreenshotOptions?
 
     public init(
+        app: String? = nil,
         timeoutMs: Int = 4_000,
         stableMs: Int = 250,
         changeThreshold: Double = 0.012,
         observe: ObserveMode = .snapshot,
         screenshotOptions: ScreenshotOptions? = nil
     ) {
+        self.app = app
         self.timeoutMs = timeoutMs
         self.stableMs = stableMs
         self.changeThreshold = changeThreshold
@@ -658,17 +710,20 @@ public struct BatchStep: Codable, Sendable {
 }
 
 public struct BatchRequest: Codable, Sendable {
+    public var app: String?
     public var actions: [BatchStep]
     public var settleAfter: Bool
     public var observe: ObserveMode
     public var screenshotOptions: ScreenshotOptions?
 
     public init(
+        app: String? = nil,
         actions: [BatchStep],
         settleAfter: Bool = true,
         observe: ObserveMode = .snapshot,
         screenshotOptions: ScreenshotOptions? = nil
     ) {
+        self.app = app
         self.actions = actions
         self.settleAfter = settleAfter
         self.observe = observe

@@ -271,7 +271,74 @@ public enum BackgroundInput {
         }
     }
 
-    public static func scroll(window: MirrorWindowInfo, request: ScrollRequest) throws -> ActionReceipt {
+    private static func axScrollActionName(dx: Int, dy: Int) -> String? {
+        if abs(dy) >= abs(dx) && dy != 0 {
+            return dy < 0 ? "AXScrollDownByPage" : "AXScrollUpByPage"
+        }
+        if dx != 0 {
+            return dx < 0 ? "AXScrollRightByPage" : "AXScrollLeftByPage"
+        }
+        return nil
+    }
+
+    private static func tryAXScroll(
+        pid: pid_t,
+        screenPoint: CGPoint,
+        actionName: String,
+        repeats: Int
+    ) -> (action: String, count: Int)? {
+        let altName = actionName.hasPrefix("AX") ? String(actionName.dropFirst(2)) : "AX\(actionName)"
+        let app = AXUIElementCreateApplication(pid)
+
+        var candidates: [(el: AXUIElement, rect: CGRect, matchedAction: String)] = []
+        func walk(_ el: AXUIElement, depth: Int) {
+            if depth > 14 || candidates.count >= 24 { return }
+            var actionsRef: CFArray?
+            if AXUIElementCopyActionNames(el, &actionsRef) == .success,
+               let actions = actionsRef as? [String] {
+                if let matched = actions.first(where: { $0 == actionName || $0 == altName }) {
+                    var posRef: CFTypeRef?, sizeRef: CFTypeRef?
+                    var pt = CGPoint.zero, sz = CGSize.zero
+                    if AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &posRef) == .success, let p = posRef {
+                        AXValueGetValue(p as! AXValue, .cgPoint, &pt)
+                    }
+                    if AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &sizeRef) == .success, let s = sizeRef {
+                        AXValueGetValue(s as! AXValue, .cgSize, &sz)
+                    }
+                    if sz.width >= 80 && sz.height >= 120 {
+                        candidates.append((el, CGRect(origin: pt, size: sz), matched))
+                    }
+                }
+            }
+            var childrenRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+               let children = childrenRef as? [AXUIElement] {
+                for c in children {
+                    walk(c, depth: depth + 1)
+                }
+            }
+        }
+        walk(app, depth: 0)
+        guard !candidates.isEmpty else { return nil }
+
+        // Prefer scrollable container containing the requested screenPoint; fallback to largest scrollable area.
+        let picked = candidates
+            .filter { $0.rect.contains(screenPoint) }
+            .sorted { ($0.rect.width * $0.rect.height) > ($1.rect.width * $1.rect.height) }
+            .first
+            ?? candidates.sorted { ($0.rect.width * $0.rect.height) > ($1.rect.width * $1.rect.height) }.first!
+
+        var okCount = 0
+        for i in 0..<max(1, repeats) {
+            if AXUIElementPerformAction(picked.el, picked.matchedAction as CFString) == .success {
+                okCount += 1
+            }
+            if i + 1 < repeats { usleep(180_000) }
+        }
+        return okCount > 0 ? (picked.matchedAction, okCount) : nil
+    }
+
+    public static func scroll(window: MirrorWindowInfo, target: AppTargetConfig = .iphoneMirroringDefault, request: ScrollRequest) throws -> ActionReceipt {
         let localX = request.x ?? (request.normalized ? 0.5 : window.frame.width * 0.5)
         let localY = request.y ?? (request.normalized ? 0.55 : window.frame.height * 0.55)
         let resolved = try WindowLocator.resolvePoint(x: localX, y: localY, normalized: request.normalized, window: window)
@@ -298,14 +365,46 @@ public enum BackgroundInput {
         let steps = max(1, min(request.steps, 100))
         let delayUs = UInt32(max(8, min(request.stepDelayMs, 500))) * 1000
 
-        if !request.allowFocusFallback {
+        // Determine whether to use strict background postToPid scroll or activity-aware HID micro-burst.
+        // Explicit request.allowFocusFallback overrides target.scrollMode.
+        let useMicroBurst: Bool
+        if let explicit = request.allowFocusFallback {
+            useMicroBurst = explicit
+        } else {
+            switch target.scrollMode {
+            case .background:
+                useMicroBurst = false
+            case .microBurst:
+                useMicroBurst = true
+            case .auto:
+                useMicroBurst = (target.kind == .iphoneMirroring)
+            }
+        }
+
+        if !useMicroBurst {
+            // For Mac / iOS-on-Mac (UIKitForMac) apps, prefer native Accessibility page-scroll actions
+            // (`AXScrollDownByPage` / `AXScrollUpByPage` / etc.) — 100% background, zero focus/cursor steal,
+            // and works even when the window is occluded. Fall back to postToPid scrollWheel if no AX scroller exists.
+            if target.kind != .iphoneMirroring,
+               let axDir = axScrollActionName(dx: dx, dy: dy),
+               let performed = tryAXScroll(pid: window.pid, screenPoint: resolved.screen, actionName: axDir, repeats: max(1, min(steps / 6, 5))) {
+                return try withGuard(
+                    action: "scroll",
+                    detail: String(format: "app=%@ ax=%@ count=%d at=(%.1f, %.1f)", window.appId, performed.action, performed.count, resolved.local.x, resolved.local.y),
+                    deliveryMethod: "AXScroll(pureBackground)"
+                ) {
+                    // Already executed cleanly inside tryAXScroll; keep guard telemetry consistent.
+                }
+            }
+
             return try withGuard(
                 action: "scroll",
-                detail: String(format: "at=(%.1f, %.1f) dx=%d dy=%d steps=%d mode=strict_background", resolved.local.x, resolved.local.y, dx, dy, steps),
-                deliveryMethod: "postToPid(backgroundOnly)"
+                detail: String(format: "app=%@ at=(%.1f, %.1f) dx=%d dy=%d steps=%d mode=background", window.appId, resolved.local.x, resolved.local.y, dx, dy, steps),
+                deliveryMethod: "postToPid(backgroundScroll)"
             ) {
+                ensureBackgroundActivated(window: window)
                 let src = CGEventSource(stateID: .privateState)
-                for _ in 0..<steps {
+                for i in 0..<steps {
                     guard let e = CGEvent(
                         scrollWheelEvent2Source: src,
                         units: .pixel,
@@ -321,6 +420,12 @@ public enum BackgroundInput {
                     e.setIntegerValueField(fieldTargetUnixPID, value: Int64(window.pid))
                     e.setIntegerValueField(fieldWindowNumber, value: Int64(window.windowID))
                     e.setIntegerValueField(fieldScrollIsContinuous, value: 1)
+                    e.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(dy))
+                    e.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(dx))
+                    if request.usePhase {
+                        let phase: Int64 = (steps == 1 || i == 0) ? 1 : (i == steps - 1 ? 4 : 2)
+                        e.setIntegerValueField(fieldScrollPhase, value: phase)
+                    }
                     e.postToPid(window.pid)
                     usleep(delayUs)
                 }

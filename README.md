@@ -28,6 +28,10 @@ Many mobile apps (especially job boards, banking, messaging, and consumer apps) 
   - `mirror_snapshot` runs native Apple `Vision` OCR on Apple Silicon Neural Engine (~350ms warm) and returns a compact ~250-token structured layout (`top_bar` / `content` / `bottom_bar`) with clickable `@1`, `@2`, … refs — no slow vision tokenization needed for text-rich screens.
   - Need visuals for icons or images? Pass `withScreenshot: true` for **Set-of-Mark `@1..@N` badges**, `grid: true` for a labeled logical coordinate grid, or `crop: [x1, y1, x2, y2]` for native 2× Retina zoom.
   - Collapse multi-step flows into **one round-trip** with `mirror_fill`, `mirror_batch`, and adaptive visual settling (`settle: true` / `mirror_wait` via 32×64 frame-diff fingerprinting).
+- **Extensible Multi-App Registry (`~/.config/iphone-mirror-use/apps.json`)**:
+  - Works out of the box on **iPhone Mirroring** (`defaultApp: "iphone-mirroring"`), AND lets users register any Apple Silicon **iOS-on-Mac (`UIKitForMac`)** or macOS app in `apps.json` (see [`apps.example.json`](./apps.example.json)).
+  - Acts as both a pluggable multi-app router (`--app <id|alias>` / `app` parameter on all 17 MCP tools) and an explicit safety allowlist so agents only touch apps you register.
+  - Each app gets its own isolated `@1..@N` ref cache, and iOS-on-Mac apps automatically use **100% background `AXScroll`** (`AXScrollDownByPage` / `AXScrollUpByPage`) with zero focus or cursor stealing.
 - **Extensible Experience Packs (Playbooks / Plugins)**:
   - Store reusable app-specific tips, danger zones, and parameterized `{{param}}` action recipes in `~/.config/iphone-mirror-use/packs/<app-id>.json`.
   - Auto-match packs against the current iPhone screen (`mirror_pack_list`), execute proven recipes in one call (`mirror_pack_run`), and let agents record newly discovered tips/recipes on the fly (`mirror_pack_save`).
@@ -110,10 +114,11 @@ An agent skill is included at [`skills/iphone-mirror-use/SKILL.md`](./skills/iph
 
 ---
 
-## MCP Tools (16 Tools)
+## MCP Tools (17 Tools)
 
 | Category | Tools |
 |---|---|
+| **App Registry** | `mirror_apps` (`list` / `discover` / `add` / `remove` in `~/.config/iphone-mirror-use/apps.json`); every tool below also accepts optional `app` |
 | **Observe** | `mirror_status`, `mirror_snapshot` (fast `@1..@N` text map + optional Set-of-Mark image), `mirror_screenshot` (`crop` Retina zoom / `grid` / `annotate`), `mirror_ocr` |
 | **Act (Background)** | `mirror_click` (`@ref` / `text=...` / `x,y`), `mirror_fill` (click + clear + Unicode type + Enter + observe), `mirror_type` (ASCII/Chinese/Emoji), `mirror_key` (`home`/`app_switcher`/`spotlight`/`control_center`/`return`/`delete`/`escape`/`cmd+a..z`), `mirror_swipe`, `mirror_scroll` |
 | **Flow & Speed** | `mirror_wait` (wait for text or visual settle), `mirror_batch` (multi-step macro in 1 turn) |
