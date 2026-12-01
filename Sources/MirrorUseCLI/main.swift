@@ -101,7 +101,7 @@ final class CommandExecutor: @unchecked Sendable {
 
 @main
 struct MirrorUseCLIApp {
-    static func main() async {
+    static func main() {
         let rawArgs = Array(CommandLine.arguments.dropFirst())
         var direct = false
         var socketPath = SocketTransport.defaultSocketPath
@@ -146,26 +146,27 @@ struct MirrorUseCLIApp {
             exit(0)
         }
 
-        // Daemon server mode (launched inside MirrorUse.app bundle with Metal HUD + Menu Bar status item)
+        // Daemon server mode: run AppKit's NSApplication.run() directly on the bare OS main thread
+        // (never inside `MainActor.run`, which would deadlock Swift concurrency / DispatchQueue.main!).
         if cmd == "daemon" {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory) // Menu-bar-only: zero Dock icon, zero focus steal
+
             let ui = DaemonUIController(socketPath: socketPath)
+            MainActor.assumeIsolated {
+                ui.start()
+            }
             let engine = MirrorEngine(modeName: "daemon", activitySink: ui)
 
-            await MainActor.run {
-                let app = NSApplication.shared
-                app.setActivationPolicy(.accessory) // Menu-bar-only: zero Dock icon, zero focus steal
-                ui.start()
-
-                DispatchQueue.global(qos: .userInitiated).async {
-                    do {
-                        try SocketTransport.runServer(socketPath: socketPath, engine: engine)
-                    } catch {
-                        fputs("ERROR: \(error.localizedDescription)\n", stderr)
-                        exit(1)
-                    }
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    try SocketTransport.runServer(socketPath: socketPath, engine: engine)
+                } catch {
+                    fputs("ERROR: \(error.localizedDescription)\n", stderr)
+                    exit(1)
                 }
-                app.run()
             }
+            app.run()
             exit(0)
         }
 
@@ -190,25 +191,31 @@ struct MirrorUseCLIApp {
         }
 
         let executor = CommandExecutor(direct: direct, socketPath: socketPath)
+        let capturedAppTarget = appTarget
+        let capturedSocketPath = socketPath
 
-        if cmd == "mcp" {
-            let server = MCPServer(executor: executor)
-            await server.run()
-            exit(0)
-        }
-
-        do {
-            try await runCLI(cmd: cmd, args: rest, appTarget: appTarget, executor: executor, socketPath: socketPath)
-        } catch {
-            let errObj: [String: Any] = ["ok": false, "error": error.localizedDescription]
-            if let data = try? JSONSerialization.data(withJSONObject: errObj),
-               let str = String(data: data, encoding: .utf8) {
-                fputs("\(str)\n", stderr)
-            } else {
-                fputs("ERROR: \(error.localizedDescription)\n", stderr)
+        Task {
+            if cmd == "mcp" {
+                let server = MCPServer(executor: executor)
+                await server.run()
+                exit(0)
             }
-            exit(1)
+
+            do {
+                try await runCLI(cmd: cmd, args: rest, appTarget: capturedAppTarget, executor: executor, socketPath: capturedSocketPath)
+                exit(0)
+            } catch {
+                let errObj: [String: Any] = ["ok": false, "error": error.localizedDescription]
+                if let data = try? JSONSerialization.data(withJSONObject: errObj),
+                   let str = String(data: data, encoding: .utf8) {
+                    fputs("\(str)\n", stderr)
+                } else {
+                    fputs("ERROR: \(error.localizedDescription)\n", stderr)
+                }
+                exit(1)
+            }
         }
+        dispatchMain()
     }
 
     static func runCLI(cmd: String, args: [String], appTarget: String?, executor: CommandExecutor, socketPath: String) async throws {
