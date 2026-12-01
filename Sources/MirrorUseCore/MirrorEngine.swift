@@ -799,7 +799,7 @@ public actor MirrorEngine {
                 let opts = try req.paramsJSON.map { try decoder.decode(PackListRequest.self, from: $0) } ?? PackListRequest()
                 var screenText: String? = nil
                 if opts.matchCurrentScreen {
-                    if let snap = try? await snapshot(SnapshotOptions(fast: true, withScreenshot: false)) {
+                    if let snap = try? await snapshot(SnapshotOptions(fast: false, withScreenshot: false)) {
                         screenText = snap.nodes.map(\.text).joined(separator: " ")
                     }
                 }
