@@ -91,21 +91,24 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, @uncheck
             self.refreshStatusButton(activeOverride: (event.appName, event.action))
 
             if hudOn, let frame = event.windowFrame {
-                let compactDetail = event.detail.count > 36
-                    ? String(event.detail.prefix(36)) + "…"
+                let compactDetail = event.detail.count > 32
+                    ? String(event.detail.prefix(32)) + "…"
                     : event.detail
+                let actUpper = event.action.uppercased()
                 let label: String
                 if compactDetail.isEmpty {
-                    label = "MirrorUse · \(event.appName) · \(event.action)"
+                    label = "AI LINK · \(event.appName) · \(actUpper)"
                 } else {
-                    label = "MirrorUse · \(event.appName) · \(event.action) (\(compactDetail))"
+                    label = "AI LINK · \(event.appName) · \(actUpper) [\(compactDetail)]"
                 }
-                let linger: TimeInterval = (event.phase == "start") ? 8.0 : 1.8
+                let isScan = (event.action == "snapshot" || event.action == "ocr")
+                let linger: TimeInterval = (event.phase == "start") ? 8.0 : 2.2
                 self.hud?.show(
                     windowFrame: frame,
                     label: label,
                     clickLocalPoint: event.clickPoint,
                     isPaused: currentlyPaused,
+                    triggerScan: isScan,
                     lingerSeconds: linger
                 )
             }
