@@ -269,7 +269,8 @@ final class WindowOverlayHUD {
         p.backgroundColor = .clear
         p.hasShadow = false
         p.ignoresMouseEvents = true
-        p.level = .floating
+        p.hidesOnDeactivate = false
+        p.level = .statusBar
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
         // Exclude overlay from ScreenCaptureKit so screenshots and Vision OCR never see it.
         p.sharingType = .none
