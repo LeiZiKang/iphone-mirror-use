@@ -144,32 +144,46 @@ Gemini CLI（`~/.gemini/settings.json`）、Antigravity、Claude Desktop、Curso
 
 ## 安全：每个操作都看得见、有记录、能叫停
 
-一个能读、能操作 Mac 上任何 App 的工具，必须有 Agent 绕不过去的限制。这些限制做在 MirrorUse.app 里，不靠 Agent 自觉：
+一个能读、能操作 Mac 上任何 App 的工具，限制必须做在工具里，不能只写在给 Agent 的说明里。目标是：守规矩的 Agent 每一步都**看得见、停得住、查得到**。MirrorUse 不是为了拦住存心绕过它的 Agent（有 shell 的 Agent 完全可以不经过 MirrorUse 做事），见[已知限制](#已知限制)。这些限制做在 MirrorUse.app 里，不靠 Agent 自觉：
 
 - **只有一个地方执行操作。** Agent（MCP 或命令行）只发请求，所有操作都在 MirrorUse.app 里执行。没有进程内模式（`--direct` 已移除），所以没有操作能跳过光效和日志。
 - **每个操作都会显示。** 被操作窗口周围的光效不能关闭。只要有操作在进行，所有屏幕最上层都会浮出一个列表：正在操作哪些 App、由哪个 Agent（模型和 effort）操作、已经多久，还有红色的 **Stop all agents** 按钮。它不抢焦点，也不会出现在截图里。
 - **停下后只有你能恢复。** Stop（或 `mirror-use pause`、菜单栏）会拦住所有新操作，正在跑的 batch、经验包和等待会在下一步结束。只有你能恢复：在菜单栏或 MirrorUse 窗口里点恢复，再用 Touch ID 或密码确认；`mirror-use resume` 和 socket 都会拒绝。退出或杀掉 MirrorUse 后，暂停状态依然保留。用别的办法能不能清掉暂停，取决于安装方式，见[这些保证的前提](#这些保证的前提)。
-- **每个请求都有记录，由 App 记，不由 Agent 记。** 谁发的请求由内核告诉 App：连上 socket 的进程，一路追到启动它的 Agent。日志记录 Agent（Claude Code、Codex、Gemini……）、它的代码签名、模型、effort 和会话 ID（取自 Agent 自己的启动参数，请求改不了）、宿主 App、项目目录、时间、请求内容（长文本截断）和结果。每个请求在执行前写一条，结束后再写一条。记录写不进去时，这个请求会被拒绝，MirrorUse 暂停，并在浮动列表里说明原因。
+- **每个请求都有记录，由 App 记，不由 Agent 记。** 谁发的请求从连上 socket 的进程算起，一路追到启动它的 Agent。日志记录 Agent（Claude Code、Codex、Gemini……）、它的代码签名、模型、effort 和会话 ID（尽力识别，取自进程名和启动参数，见[已知限制](#已知限制)）、宿主 App、项目目录、时间、请求内容和结果。打字内容保留全文（长文本截断），方便你查看输入了什么；只有输入到 Mac 的密码框（`AXSecureTextField`）时，日志只记输入了几个字符。每个请求在执行前写一条，结束后再写一条。记录写不进去时，这个请求会被拒绝，MirrorUse 暂停，并在浮动列表里说明原因。
 - **日志被改动会被发现。** 日志在 `~/Library/Application Support/MirrorUse/audit/`（只能追加的文件）。每行和上一行用哈希串起来，并用钥匙串里的密钥签名；最新一条也记在钥匙串里。改、插、调换或删除行都会被发现；密钥还在而日志文件被删，也会被发现。MirrorUse 随后以暂停状态启动，并在浮动列表里提示你。每条记录还会同步一份到 macOS 统一日志，只有管理员能清除：`log show --predicate 'subsystem == "io.github.leizikang.iphonemirroruse"'`。日志文件和钥匙串条目都没了时，MirrorUse 会先去统一日志（以及管理员副本）里找以前的记录，找到就不当作首次安装。
 - **换新版要你点头。** 安装的 MirrorUse 被替换后（重新编译、升级或别的原因），正在运行的 App 不会自己切过去：Agent 全部暂停，浮动列表和菜单栏提示「MirrorUse was replaced（旧版本 → 新版本）」。你恢复（Touch ID 或密码）就是接受新版，MirrorUse 随后重启到新版本。用别的方式直接启动被替换的副本，也会以暂停状态启动，因为日志记着上次运行的是哪个可执行文件。审计日志会记下这件事和新旧版本号。
-- **有些 App 不让 Agent 碰。** Agent 不能读取、操作或登记：MirrorUse 自己、系统设置、钥匙串访问、密码 App、密码管理器、终端类 App、脚本编辑器、自动操作、快捷指令、活动监视器、Agent 类 App（Claude、Codex/ChatGPT、Antigravity、Cursor、VS Code、Windsurf）和 Surge。这些地方能让 Agent 批准自己的权限、执行命令、读到密码或改网络保护。名单写在代码里，没有 Agent 能改的设置。
+- **有些 App 不让 Agent 碰。** Agent 不能读取、操作或登记：MirrorUse 自己、系统设置、钥匙串访问、密码 App、密码管理器、终端类 App、脚本编辑器、自动操作、快捷指令、活动监视器、Agent 类 App（Claude、Codex/ChatGPT、Antigravity、Cursor、VS Code、Windsurf）和 Surge。这些地方能让 Agent 批准自己的权限、执行命令、读到密码或改网络保护。App 发现和 `status` 的结果里也不会出现它们（包括窗口标题）。名单写在代码里，没有 Agent 能改的设置。这是一份黑名单，没列到的 App 不受限（见[已知限制](#已知限制)）。
+- **暂停就是全部停手。** 暂停时，所有读取或操作 App 的请求都会被拒绝，包括 `status` 和 App 发现。`mirror-use doctor` 仍会显示权限、安装位置和日志状态。
 
-- **管理员副本和由管理员助手掌握的暂停（仅限属于 root 的安装）。** 用 `./scripts/build-app.sh --system` 装成属于 root 的副本后，MirrorUse 会登记一个以 root 运行的小助手（只需批准一次：系统设置 › 通用 › 登录项与扩展 › 允许在后台，输入管理员密码）。它在 `/Library/Application Support/MirrorUse/audit` 里单独记一条链：目录属于 root，文件带系统级只追加标志（用 `rm` 也删不掉、截不断、改不了名），签名密钥只有 root 能读。暂停与否也由它说了算：MirrorUse 启动时会问它，它说暂停、不回答、或者它有而用户日志里没有的记录，MirrorUse 都以暂停状态启动。装在用户可写的位置（比如 `~/Applications`）时，MirrorUse 不会登记助手，会撤掉旧版本在那里登记的助手，助手自己也拒绝运行；`mirror-use doctor`、`mirror-use audit` 和浮动列表会提示管理员副本没开以及原因。
+- **管理员副本和由管理员助手掌握的暂停（仅限属于 root 的安装）。** 用 `./scripts/build-app.sh --system` 装成属于 root 的副本后，MirrorUse 会登记一个以 root 运行的小助手（只需批准一次：系统设置 › 通用 › 登录项与扩展 › 允许在后台，输入管理员密码）。它在 `/Library/Application Support/MirrorUse/audit` 里单独记一条链：目录属于 root，文件带系统级只追加标志（用 `rm` 也删不掉、截不断、改不了名），目录、文件和签名密钥都只有 root 能读（日志里有 Agent 打字的全文），用 `sudo mirror-use audit --admin` 查看。暂停与否也由它说了算：MirrorUse 启动时会问它，它说暂停、不回答、或者它有而用户日志里没有的记录，MirrorUse 都以暂停状态启动。装在用户可写的位置（比如 `~/Applications`）时，MirrorUse 不会登记助手，会撤掉旧版本在那里登记的助手，助手自己也拒绝运行；`mirror-use doctor`、`mirror-use audit` 和浮动列表会提示管理员副本没开以及原因。
 
-用 `mirror-use audit [--tail N]` 检查日志：它会校验两条链，并显示最近的记录。`mirror-use doctor` 会显示安装位置和签名方式。
+用 `mirror-use audit [--tail N]` 检查日志：它会校验两条链，并显示你那份日志最近的记录。日常校验只读最新一天的文件，之前已经结束的日子用签过名的检查点，所以日志变长也不会变慢；`mirror-use audit --verify` 会逐行重读所有文件（只有它能发现旧文件被原地改动且大小不变）。`mirror-use doctor` 会显示安装位置和签名方式。
 
 ### 这些保证的前提
 
-| | 属于 root 的安装 + 已批准助手 + 签名私钥使用时要你确认 | 装在 `~/Applications`（没有助手） |
+默认装法（`~/Applications`，没有助手）就是保证弱一档的那一列；属于 root 的安装是可选的加强。两列都假设 Agent 没有用表里没列的办法存心绕过 MirrorUse，见[已知限制](#已知限制)。
+
+| 以你身份运行的程序…… | 默认：`~/Applications`（没有助手） | 可选：属于 root 的安装 + 已批准助手 + 签名私钥使用时要你确认 |
 |---|---|---|
-| 以你身份运行的程序替换 MirrorUse | 做不到（文件属于 root） | 做得到；Agent 会暂停，直到你接受新版，除非新版被改成跳过这项检查（见签名私钥） |
-| ……删除或修改用户日志 | 会被发现；管理员副本里每条都在；MirrorUse 以暂停状态启动 | 密钥或统一日志里的记录还在时会被发现；日志文件、两条钥匙串条目都删掉，且统一日志的保留期（几天到几周）也过了，就看起来像首次安装 |
-| ……清掉暂停 | 做不到：暂停由管理员助手掌握 | 做得到：统一日志里没有 MirrorUse 记录后，删掉日志文件和两条钥匙串条目即可 |
+| ……替换 MirrorUse | 做得到；Agent 会暂停，直到你接受新版，除非新版被改成跳过这项检查（见签名私钥） | 做不到（文件属于 root） |
+| ……启动一份旧的已签名 MirrorUse | 做得到；macOS 仍然信任它（安全更新后请删除旧副本） | 做得到；macOS 仍然信任它，比助手更早的版本不会问助手暂停状态 |
+| ……删除或修改用户日志 | 密钥或统一日志里的记录还在时会被发现；日志文件、两条钥匙串条目都删掉，且统一日志的保留期（几天到几周）也过了，就看起来像首次安装 | 会被发现；管理员副本里每条都在；MirrorUse 以暂停状态启动 |
+| ……清掉暂停 | 做得到：统一日志里没有 MirrorUse 记录后，删掉日志文件和两条钥匙串条目即可 | 无法通过 MirrorUse 的日志清掉：暂停由管理员助手掌握（第 2 行的旧副本会无视它） |
+| ……读日志 | 能读你那份（那是你的文件），包括打字内容 | 能读你那份；管理员副本要 `sudo` |
 | ……读日志密钥或伪造记录 | 只有拿到你的签名私钥才行 | 只有拿到你的签名私钥才行 |
 
 **签名私钥是信任的根。** 权限、钥匙串条目和管理员助手都凭签名认 MirrorUse。如果证书私钥使用时不询问你（登录钥匙串里的证书默认如此），任何有 shell 的 Agent 都能把自己的程序签成 MirrorUse：读到日志密钥、写假记录；在属于 root 的安装下，它仍然换不掉已安装的 App，但能给管理员助手发假记录，包括恢复。把私钥设成每次使用都询问（见[授权](#2-授权只需一次)）。
 
 **还防不住的。** 以 root 运行的程序（或者管理员自己）仍然可以改这份副本。这份副本从你批准助手时开始记录，之前的记录只在用户副本和统一日志里。另外，如果某个 Agent 的宿主 App（终端、IDE）自己有辅助功能权限，它可以不经过 MirrorUse 直接操作 App：辅助功能和屏幕录制权限只给 MirrorUse.app。
+
+## 已知限制
+
+- **受保护名单是黑名单。** 只包括上面列出的 App。没列到的终端、IDE、浏览器和系统弹窗进程（WezTerm、Zed、JetBrains IDE、Xcode、Safari、Chrome、由其他进程弹出的密码框……）都可以被操作。只登记你想让 Agent 用的 App，不要登记这些。
+- **调用者身份是尽力识别。** 日志里的 Agent、模型和 effort 取自进程名和启动参数。程序可以冒充别的 Agent（把可执行文件命名为 `codex`、随便带一个 `--model`），也可以脱离父进程，让链上看不到 Agent。把这些字段当作"调用者看起来是谁"，不是证明。
+- **iPhone 上没有按 App 的限制。** 通过 iPhone 镜像，Agent 能看到、能点手机上显示的一切，包括带验证码的短信、设置和银行 App。让 Agent 操作的手机，建议关闭免密支付（例如 Apple Pay 快捷模式，或支付 App 里的小额免密）。MirrorUse 识别不出 iPhone 上的密码框（它看到的是屏幕画面），所以在 iPhone 上输入的文字会全文记录。
+- **自己有权限的 App 可以绕过 MirrorUse。** 如果终端、IDE 或 Agent 桌面端自己有辅助功能或录屏权限，在里面运行的 Agent 可以直接操作或读取 App，没有光效、没有记录、Stop 也管不到。这取决于你把这些权限给了谁；只给 MirrorUse.app。
+- **旧的已签名副本仍被信任。** macOS 凭签名认 MirrorUse，所以安全修复之前的副本（旧的 `MirrorUse.app`，或它在任何地方的拷贝）仍有 MirrorUse 的权限和钥匙串访问，却没有修复。升级后请删除旧副本；怀疑被用过的话，在辅助功能和录屏里移除 MirrorUse 再重新授权。
+- **日志里有 Agent 打的字。** 你那份日志保留打字全文（Mac 密码框除外），任何以你身份运行的程序都能读。管理员副本只有 root 能读。
 
 ## 怎么看结果
 
@@ -190,7 +204,7 @@ git pull
 ./scripts/build-app.sh            # 或 --system，然后运行打印出的 sudo 命令
 ```
 
-Agent 会暂停，直到你接受新版：在菜单栏或 MirrorUse 窗口里恢复（Touch ID 或密码），MirrorUse 随后重启到新版本。已连接的 MCP 服务（只负责把请求转给 App）会自己切到新版本。`mirror-use --version`、`mirror-use doctor` 以及 `mirror_status` 的 `build` 字段会显示当前运行的是哪一版。
+Agent 会暂停，直到你接受新版：在菜单栏或 MirrorUse 窗口里恢复（Touch ID 或密码），MirrorUse 随后重启到新版本。已连接的 MCP 服务（只负责把请求转给 App）会自己切到新版本。如果这次升级修了安全问题，请删除你手上其他的 `MirrorUse.app` 副本（见[已知限制](#已知限制)）。`mirror-use --version`、`mirror-use doctor` 以及 `mirror_status` 的 `build` 字段会显示当前运行的是哪一版。
 
 ## 常见问题
 
@@ -203,6 +217,7 @@ Agent 会暂停，直到你接受新版：在菜单栏或 MirrorUse 窗口里恢
 | 菜单命令或按键报错 "is in front and another of its windows is active" | 用户正在用这个 App 的另一个窗口；稍后再试，或点 Agent 自己窗口里的按钮。 |
 | Xcode 的 Build / Run 没反应（`--settle` 后有 `WARNING:`） | Xcode 只在前台时执行这些命令：加 `--foreground`。如果报错 "is showing a dialog"，需要先有人处理那个对话框。 |
 | 菜单栏里看不到 MirrorUse | 菜单栏放不下时 macOS 会隐藏图标。在 MirrorUse 窗口里改为显示在 **Dock**。 |
+| `mirror-use audit --admin` 提示要用 sudo | 管理员副本只有 root 能读：`sudo mirror-use audit --admin`。 |
 | MirrorUse 暂停了，Agent 恢复不了 | 设计如此：在菜单栏或 MirrorUse 窗口里恢复（Touch ID 或密码）。 |
 | `<App> is protected` | Agent 不能通过 MirrorUse 操作这个 App，这一步请自己做。 |
 | 浮动列表提示「MirrorUse was replaced」 | 装了新版。是你装的就恢复（Touch ID 或密码）；不是你装的，先查清是什么替换了它。 |
