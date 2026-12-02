@@ -43,7 +43,7 @@ Many mobile apps (especially job boards, banking, messaging, and consumer apps) 
   - While an agent operates a window, a **Metal shader** draws a soft glow that hugs the window's real outline (iPhone Mirroring's rounded phone corners included), brightens while an action runs, ripples where a tap lands, and sweeps a band of light down the window while the screen is being read. A small capsule above the window says what is happening (`51job  Tapping “搜索”`). Pick the look in the menu bar under **Glow Style** (Violet, Sapphire, Frost, Mint); pause is always amber. Preview it with `mirror-use hud-demo [--theme violet] [--screen NAME]`.
   - The overlay stacks itself directly above the target window (other apps' windows still cover it), follows the window when it moves, is click-through and non-activating, stays out of screenshots and OCR, and draws nothing once faded out (0% GPU at rest).
   - **MirrorUse window and Dock icon**: MirrorUse lives in the Dock by default (or the menu bar, never both; switch in its window). The Dock icon shows the state: plain when idle, a violet ring while an agent is working, an amber pause badge when paused. Click it (or run `mirror-use window`) to open the window: live permission status with an **Open Settings** button per missing permission, Pause, glow style, and recent activity.
-  - Includes a macOS **Menu Bar status item** showing active app status, recent activity log, HUD toggle, and a one-click **Pause / Emergency Stop** switch (`mirror-use pause` / `mirror-use resume`).
+  - Includes a macOS **Menu Bar status item** showing active app status, the recent activity log and **Pause / Emergency Stop**. Resuming needs your Touch ID or password; see [Safety](#safety-every-action-is-visible-recorded-and-stoppable).
 - **Extensible Experience Packs (Playbooks / Plugins)**:
   - Store reusable app-specific tips, danger zones, and parameterized `{{param}}` action recipes in `~/.config/iphone-mirror-use/packs/<app-id>.json`.
   - Auto-match packs against the current iPhone screen (`mirror_pack_list`), execute proven recipes in one call (`mirror_pack_run`), and let agents record newly discovered tips/recipes on the fly (`mirror_pack_save`).
@@ -56,7 +56,7 @@ Many mobile apps (especially job boards, banking, messaging, and consumer apps) 
 Antigravity / Claude Code / Claude Desktop / CLI
           │  MCP (stdio JSON-RPC 2.0) or CLI
           ▼
-   mirror-use binary  ──(auto direct if host has TCC, or Unix socket 0600)──▶  MirrorUse.app (LSUIElement daemon)
+   mirror-use binary  ──(Unix socket 0600; every action runs in the app)──▶  MirrorUse.app (daemon: glow, audit log, Stop)
           │
           ├── ScreenCapturer    (cached ScreenCaptureKit, Retina crop, grid, Set-of-Mark)
           ├── VisionOCR         (Apple Neural Engine OCR -> @1..@N SnapshotStore + disk cache)
@@ -154,6 +154,23 @@ Agents without MCP can run the same commands in a shell. Either way, have the ag
 - **Menu commands**: `mirror-use --app xcode --window MyApp menu "View > Navigators > Find"` presses a menu item for that window, not whichever is active; an unknown path lists the available items. A key that is a menu shortcut (`cmd+a`) presses its menu item the same way.
 - **Limits.** If the person is using the app in front with another of its windows, menu commands and keys are refused rather than switching their window. Some commands only run while the app is really in front, such as Xcode's Build, Run and Test: add `--foreground` (`foreground: true`) to bring the app forward for a moment after a pause in the person's typing; focus goes back to their app. Without it such commands do nothing and `--settle` reports `WARNING:`. While another window of the app shows a modal dialog (Xcode's "file changed on disk"), commands are refused with the dialog's text; `status` marks it `isModal`. `xcodebuild` remains the most reliable way to build.
 
+## Safety: Every Action Is Visible, Recorded and Stoppable
+
+A tool that can read and operate any app on your Mac needs limits that an agent can't talk its way around. These are built into MirrorUse.app rather than left to agents:
+
+- **One place runs actions.** Agents (MCP or CLI) only send requests; every action runs inside MirrorUse.app. There is no in-process mode (`--direct` was removed), so nothing skips the glow or the log.
+- **Every action is shown.** The glow around the operated window can't be switched off. While anything runs, a list floats above everything on every screen: which apps are being operated, by which agent (model and effort), for how long, with a red **Stop all agents** button. It never takes focus, and it stays out of screenshots.
+- **Stop is final until you say so.** Stop (or `mirror-use pause`, or the menu bar) blocks new actions and ends running batches, packs and waits at their next step. Only you can resume: from the menu bar or the MirrorUse window, confirmed with Touch ID or your password. `mirror-use resume` and the socket refuse it. The pause survives quitting or killing MirrorUse.
+- **Every request is recorded, by the app, not by the agent.** Who asked comes from the kernel: the process connected to the socket, traced up to the agent that started it. The log records the agent (Claude Code, Codex, Gemini, …), its code signature, its model, reasoning effort and session ID (from the agent's own launch arguments, which a request can't change), the host app, the project folder, the time, the request (long text shortened) and the result. Each request is written before it runs and again when it finishes.
+- **The log shows tampering.** Entries live in `~/Library/Application Support/MirrorUse/audit/` (append-only files). Each line is hash-chained to the one before and signed with a key kept in your Keychain for MirrorUse.app only; the newest entry is also noted in the Keychain. Changed, inserted, reordered or deleted lines are detected. MirrorUse then starts paused and tells you on the floating list. A copy of each entry also goes to the macOS unified log, which only an administrator can erase: `log show --predicate 'subsystem == "io.github.leizikang.iphonemirroruse"'`.
+- **Some apps are off limits.** Agents can't read, operate or register MirrorUse itself, System Settings, Keychain Access, Passwords, password managers, Terminal and other terminals, Script Editor, Automator, Shortcuts, Activity Monitor, agent apps (Claude, Codex/ChatGPT, Antigravity, Cursor, VS Code, Windsurf) or Surge. These are where an agent could approve its own permissions, run shell commands, read secrets or change network protection. The list is built in; there is no setting an agent could change.
+
+- **A copy no program running as you can delete.** MirrorUse.app installs a small helper that runs as root (approve it once: System Settings › General › Login Items & Extensions › Allow in the Background, administrator password). It keeps its own chain in `/Library/Application Support/MirrorUse/audit`: the folder belongs to root, the files are system append-only (they can't be deleted, cut or renamed, even with `rm`), and its signing key is readable by root only. It accepts entries only from a process signed exactly like MirrorUse.app. Until you approve it, `mirror-use doctor`, `mirror-use audit` and the floating list say the admin copy is off.
+
+Check the logs with `mirror-use audit [--tail N]`: it verifies both chains and prints the latest entries.
+
+**What this does not cover.** Anything running as root (or an administrator who chooses to) can still change the admin copy. The admin copy starts when you approve the helper; earlier entries exist only in your user copy and the unified log. MirrorUse also can't stop an agent whose own host app (a terminal, an IDE) has Accessibility permission from operating apps directly, without MirrorUse: grant Accessibility and Screen Recording only to MirrorUse.app.
+
 ## Reading Results
 
 - **Snapshots** list text with refs (`@5`) and positions. In Mac apps they also list Accessibility controls tagged `<button>`, `<tab>` or `<input>`, including icon buttons and faint placeholders text recognition misses; an icon button with no name shows as `"icon" <button>` (a back arrow, for example). Lines cut in half by a list edge or a bar are left out, and dark screens are read too.
@@ -186,6 +203,9 @@ Agents keep working: the background app and every connected MCP server switch to
 | iPhone `scroll` fails with "could not be brought to the front" | Another app (often a full-screen game) kept focus. Tap visible items instead, or leave full screen and retry. |
 | A menu command or key fails with "is in front and another of its windows is active" | The person is using that app with another window; wait, or use a button in the agent's window. |
 | Xcode Build / Run does nothing (`WARNING:` after `--settle`) | Xcode runs those only when it is in front: add `--foreground`. If a command fails with "is showing a dialog", someone has to answer that dialog first. |
+| MirrorUse is paused and an agent can't resume it | By design: resume from the menu bar or the MirrorUse window (Touch ID or password). |
+| `<App> is protected` | Agents can't operate that app through MirrorUse; do that step yourself. |
+| The floating list says the audit log check failed | Run `mirror-use audit` to see which entries failed, then resume from the menu bar once you've looked. |
 | An agent seems to run old code | Compare `mirror-use --version` with `git log -1`; rerun `./scripts/build-app.sh`. |
 
 ---

@@ -104,8 +104,7 @@ public enum SocketTransport {
         }
     }
 
-    /// Fast, non-blocking best-effort RPC used by `direct-auto` clients to mirror activity telemetry
-    /// and check emergency Pause state with the running `MirrorUse.app` Menu Bar daemon.
+    /// Fast, non-blocking best-effort RPC for quick checks of the running daemon (health, pause state).
     public static func sendFast(
         _ request: DaemonRequest,
         socketPath: String = defaultSocketPath
@@ -116,7 +115,7 @@ public enum SocketTransport {
     public static func launchDaemonBundle(socketPath: String = defaultSocketPath) throws {
         let appPath = defaultAppBundlePath
         guard FileManager.default.fileExists(atPath: appPath) else {
-            throw MirrorUseError.transportError("MirrorUse.app not found at \(appPath). Run ./scripts/build-app.sh or pass --direct.")
+            throw MirrorUseError.transportError("MirrorUse.app not found at \(appPath). Run ./scripts/build-app.sh.")
         }
 
         // Launch in background (-g = do not bring to foreground / do not steal focus).
@@ -255,16 +254,19 @@ public enum SocketTransport {
                     Darwin.close(clientFD)
                     requestFinished()
                 }
+                // Who is asking comes from the kernel (the socket's peer process), never from the request.
+                let caller = CallerIdentity.ofSocketPeer(clientFD)
                 do {
                     let frame = try readFrame(fd: clientFD)
                     let req = try JSONDecoder().decode(DaemonRequest.self, from: frame)
                     if req.method == "shutdown" {
+                        engine.record(event: "shutdown", caller: caller)
                         let ok = DaemonResponse(id: req.id, ok: true, resultJSON: Data("{\"stopping\":true}".utf8))
                         try? writeFrame(fd: clientFD, payload: try JSONEncoder().encode(ok))
                         unlink(socketPath)
                         exit(0)
                     }
-                    let resp = await engine.dispatch(req)
+                    let resp = await engine.dispatch(req, caller: caller)
                     let out = try JSONEncoder().encode(resp)
                     try writeFrame(fd: clientFD, payload: out)
                 } catch {

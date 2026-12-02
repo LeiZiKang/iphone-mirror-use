@@ -33,6 +33,7 @@ enum SkillGuide {
     - **Type / fill**: Mac apps receive the text through Accessibility and it is read back to confirm. iPhone Mirroring types key events; Chinese is sent in runs; `clearFirst` deletes the old text character by character, wherever the cursor landed.
     - **Scroll**: Mac apps scroll fully in the background, about a page per call. On iPhone Mirroring a scroll briefly brings the window forward (Apple ignores background scrolling) and restores everything; one call with a direction moves about a screen, so don't spam small scrolls. If another app (e.g. a full-screen game) keeps focus, the scroll fails with an error and sends nothing: tap what is visible or ask the person.
     - **Mac apps**: read from Accessibility (exact, fast); code editors list visible lines as `<line N>` with the real line number. `snapshot(ocr: true)` adds text recognition for canvases and previews. `mirror_menu(path: "View > Navigators > Find")` presses a menu item for your window; a menu shortcut sent with `key` does the same. While the person uses the app in front with another window, menus and keys are refused: wait or use a button. Xcode's Build / Run / Test do nothing in the background (`settle` warns): pass `foreground: true` to bring Xcode forward for a moment, or use `xcodebuild`. A command refused because the app "is showing a dialog" needs the person: don't answer someone else's dialog.
+    - **Safety limits (built into MirrorUse, not negotiable)**: every request is recorded with your agent, model, effort and session, read from your process, and every action glows on its window and appears in a floating list with a Stop button. If MirrorUse is paused (`paused` / "paused by user"), the person pressed Stop: stop and tell them; only they can resume, and you can't. Some apps are protected (MirrorUse itself, System Settings, Keychain Access, Passwords, password managers, terminals, agent apps, Surge): an error saying an app "is protected" means ask the person to do that step; don't look for another way in.
     - **Several agents**: requests for the same window queue; different windows and apps run in parallel. Don't touch windows another agent is using.
     - **iPhone keys**: `key("home")`, `key("app_switcher")`, `key("spotlight")`, `return`, `delete`, `escape`. Keep taps above `safeMaxY` (bottom ~34 pt triggers the Home gesture) and below the status bar (tapping it scrolls to top).
 
@@ -72,7 +73,7 @@ enum SkillGuide {
     mirror-use --app <id> wait-text "..." [--timeout-ms 8000]
     mirror-use --app <id> batch --json '{"actions":[{"op":"click","target":"@2"},{"op":"type","text":"hi","pressEnter":true}],"observe":"snapshot"}'
     mirror-use pack list --match | get <id> | run <id> <recipe> --param k=v | learn <id> "<tip>"
-    mirror-use window | permissions | pause | resume
+    mirror-use window | permissions | pause | audit
     ```
 
     [iphone-mirror-use:skill] end of guide

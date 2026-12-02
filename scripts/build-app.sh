@@ -68,6 +68,27 @@ if [[ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)"
 BUILD_STAMP="${BUILD_COMMIT} $(date '+%Y-%m-%d %H:%M')"
 /usr/bin/sed -i '' "s|__BUILD_STAMP__|${BUILD_STAMP}|" "$APP_DIR/Contents/Info.plist"
 
+# Root helper that keeps an audit log no user-level program can delete. MirrorUse.app registers it with
+# SMAppService; the person approves it once in System Settings > General > Login Items.
+HELPER_LABEL="io.github.leizikang.iphonemirroruse.audithelper"
+mkdir -p "$APP_DIR/Contents/Library/LaunchDaemons"
+cat > "$APP_DIR/Contents/Library/LaunchDaemons/$HELPER_LABEL.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$HELPER_LABEL</string>
+  <key>BundleProgram</key><string>Contents/MacOS/MirrorUse</string>
+  <key>ProgramArguments</key>
+  <array><string>Contents/MacOS/MirrorUse</string><string>audit-helper</string></array>
+  <key>MachServices</key>
+  <dict><key>$HELPER_LABEL</key><true/></dict>
+  <key>AssociatedBundleIdentifiers</key>
+  <array><string>io.github.leizikang.iphonemirroruse</string></array>
+</dict>
+</plist>
+PLIST
+
 SIGN_ID="${MIRROR_USE_SIGN_ID:-}"
 if [[ -z "$SIGN_ID" ]]; then
   AUTO_CERT="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/ {print $2; exit}' || true)"
@@ -79,7 +100,9 @@ if [[ -z "$SIGN_ID" ]]; then
 fi
 
 echo "[4/4] Signing $APP_DIR with identity: $SIGN_ID"
-codesign --force --deep --sign "$SIGN_ID" "$APP_DIR"
+# Hardened runtime: the CLI in ~/.local/bin is this same signed binary, so without it anyone could inject
+# code into it (DYLD_INSERT_LIBRARIES) and act as MirrorUse, including reading the audit log's key.
+codesign --force --deep --options runtime --sign "$SIGN_ID" "$APP_DIR"
 
 mkdir -p "$BIN_LINK_DIR"
 ln -sf "$APP_DIR/Contents/MacOS/MirrorUse" "$BIN_LINK_DIR/mirror-use"

@@ -2,132 +2,43 @@ import AppKit
 import Foundation
 import MirrorUseCore
 
-/// Lightweight client-side `ActivitySink` proxy so even `direct-auto` CLI / MCP invocations
-/// drive the running `MirrorUse.app` Metal HUD + Menu Bar status item and respect its Pause switch.
-final class DaemonHUDProxySink: ActivitySink, @unchecked Sendable {
-    let socketPath: String
-    init(socketPath: String) { self.socketPath = socketPath }
-
-    func isPaused() -> Bool {
-        guard let resp = SocketTransport.sendFast(DaemonRequest(method: "hud_state"), socketPath: socketPath),
-              resp.ok, let data = resp.resultJSON,
-              let state = try? JSONDecoder().decode(HUDStateResponse.self, from: data) else {
-            return false
-        }
-        return state.paused
-    }
-
-    func setPaused(_ paused: Bool) {
-        let data = try? JSONEncoder().encode(PauseStateRequest(paused: paused))
-        _ = SocketTransport.sendFast(DaemonRequest(method: "set_paused", paramsJSON: data), socketPath: socketPath)
-    }
-
-    func handleActivity(_ event: ActivityEvent) {
-        let data = try? JSONEncoder().encode(event)
-        _ = SocketTransport.sendFast(DaemonRequest(method: "hud_event", paramsJSON: data), socketPath: socketPath)
-    }
-
-    func currentHUDState() -> HUDStateResponse {
-        if let resp = SocketTransport.sendFast(DaemonRequest(method: "hud_state"), socketPath: socketPath),
-           resp.ok, let data = resp.resultJSON,
-           let state = try? JSONDecoder().decode(HUDStateResponse.self, from: data) {
-            return state
-        }
-        return HUDStateResponse(paused: false, hudEnabled: false, activeApp: nil, activeAction: nil, recent: [])
-    }
-}
-
+/// Sends every request to the MirrorUse.app daemon. Nothing runs in this process: the daemon is the one
+/// place that performs actions, so every action shows its glow and is recorded there, whichever agent,
+/// script or terminal asked for it.
 final class CommandExecutor: @unchecked Sendable {
-    let direct: Bool
     let socketPath: String
-    private let localEngine: MirrorEngine
     private var triedDaemonLaunch = false
 
-    init(direct: Bool, socketPath: String) {
-        self.direct = direct
+    init(socketPath: String) {
         self.socketPath = socketPath
-        let proxy = DaemonHUDProxySink(socketPath: socketPath)
-        self.localEngine = MirrorEngine(modeName: direct ? "direct" : "direct-auto", activitySink: proxy)
     }
 
-    /// Called once when a long-lived MCP session starts: get the daemon (or, in --direct mode, the
-    /// in-process OCR model) warm before the agent's first request.
+    /// Called once when a long-lived MCP session starts: get the daemon warm before the first request.
     func warmUp() {
-        if direct || !FileManager.default.fileExists(atPath: SocketTransport.defaultAppBundlePath) {
-            VisionOCR.prewarm()
-            return
-        }
-        if !SocketTransport.isDaemonAlive(socketPath: socketPath) {
-            triedDaemonLaunch = true
-            if (try? SocketTransport.launchDaemonBundle(socketPath: socketPath)) == nil {
-                VisionOCR.prewarm() // daemon unavailable: requests will run in-process
-            }
-        }
+        guard FileManager.default.fileExists(atPath: SocketTransport.defaultAppBundlePath),
+              !SocketTransport.isDaemonAlive(socketPath: socketPath) else { return }
+        triedDaemonLaunch = true
+        _ = try? SocketTransport.launchDaemonBundle(socketPath: socketPath)
     }
 
     func call<P: Encodable>(method: String, params: P?) async throws -> Data {
         let paramsData: Data? = try params.map { try JSONEncoder().encode($0) }
         let req = DaemonRequest(method: method, paramsJSON: paramsData)
 
-        if direct {
-            let resp = await localEngine.dispatch(req)
-            if resp.ok, let result = resp.resultJSON {
-                return result
-            }
-            throw MirrorUseError.engine(resp.error ?? "Direct execution failed.")
+        guard FileManager.default.fileExists(atPath: SocketTransport.defaultAppBundlePath) else {
+            throw MirrorUseError.daemonUnreachable(
+                "MirrorUse.app is not installed at \(SocketTransport.defaultAppBundlePath). Actions only run inside it."
+            )
         }
-
-        // If the current host process (e.g. Antigravity / Claude Code / Terminal) already has
-        // Accessibility + Screen Recording permissions and MirrorUse.app daemon is not running or
-        // lacks permissions, seamlessly execute in-process so it works out of the box.
-        let localPerms = WindowLocator.permissions()
-        let localReady = (localPerms.accessibility || localPerms.postEvent) && localPerms.screenRecording
-
-        // Prefer the long-lived daemon: its Vision OCR model is already warm (a cold process can spend
-        // 2-15 s on its first recognition) and it owns the activity glow. Launch it once if needed.
-        let bundleInstalled = FileManager.default.fileExists(atPath: SocketTransport.defaultAppBundlePath)
-        var daemonAlive = bundleInstalled && SocketTransport.isDaemonAlive(socketPath: socketPath)
-        if bundleInstalled && !daemonAlive && !triedDaemonLaunch {
+        if !triedDaemonLaunch, !SocketTransport.isDaemonAlive(socketPath: socketPath) {
             triedDaemonLaunch = true
-            daemonAlive = (try? SocketTransport.launchDaemonBundle(socketPath: socketPath)) != nil
+            _ = try? SocketTransport.launchDaemonBundle(socketPath: socketPath)
         }
-        if !bundleInstalled || (localReady && !daemonAlive) {
-            let resp = await localEngine.dispatch(req)
-            if resp.ok, let result = resp.resultJSON {
-                return result
-            }
-            throw MirrorUseError.engine(resp.error ?? "Direct execution failed.")
-        }
-
-        let resp: DaemonResponse
-        do {
-            resp = try SocketTransport.send(req, socketPath: socketPath, autoStart: true)
-        } catch MirrorUseError.daemonUnreachable(let detail) {
-            // The request never reached the daemon, so running it here cannot do it twice.
-            guard localReady else { throw MirrorUseError.daemonUnreachable(detail) }
-            let fallback = await localEngine.dispatch(req)
-            if fallback.ok, let result = fallback.resultJSON {
-                return result
-            }
-            throw MirrorUseError.engine(fallback.error ?? "Direct execution failed.")
-        }
+        let resp = try SocketTransport.send(req, socketPath: socketPath, autoStart: true)
         if resp.ok, let result = resp.resultJSON {
             return result
         }
-        // The daemon answered with an error. Never re-run the action here: it may have partly
-        // happened already (a tap, typed text). The one exception is a permission refusal, which the
-        // engine raises before touching the app; a user pause is respected, not worked around.
-        let err = resp.error ?? "Daemon returned error."
-        let isPermission = err.localizedCaseInsensitiveContains("permission denied")
-            && !err.localizedCaseInsensitiveContains("paused")
-        if localReady && isPermission {
-            let fallback = await localEngine.dispatch(req)
-            if fallback.ok, let result = fallback.resultJSON {
-                return result
-            }
-            throw MirrorUseError.engine(fallback.error ?? err)
-        }
-        throw MirrorUseError.engine(err)
+        throw MirrorUseError.engine(resp.error ?? "Daemon returned error.")
     }
 }
 
@@ -135,19 +46,18 @@ final class CommandExecutor: @unchecked Sendable {
 struct MirrorUseCLIApp {
     static func main() {
         let rawArgs = Array(CommandLine.arguments.dropFirst())
-        var direct = false
         var socketPath = SocketTransport.defaultSocketPath
         var appTarget: String? = nil
         var windowTarget: String? = nil
 
-        // Extract global flags (--direct, --socket <path>, --app <id|alias>) anywhere in argv
+        // Extract global flags (--socket <path>, --app <id|alias>) anywhere in argv
         var args: [String] = []
         var i = 0
         while i < rawArgs.count {
             let a = rawArgs[i]
             if a == "--direct" {
-                direct = true
-                i += 1
+                fputs("--direct was removed: actions only run inside MirrorUse.app, so each one is shown and recorded.\n", stderr)
+                exit(2)
             } else if a == "--socket", i + 1 < rawArgs.count {
                 socketPath = rawArgs[i + 1]
                 i += 2
@@ -164,6 +74,9 @@ struct MirrorUseCLIApp {
         }
 
         if let windowTarget, !windowTarget.isEmpty { appTarget = "\(appTarget ?? "")@\(windowTarget)" }
+
+        // Run by launchd as root (registered by MirrorUse.app): the root-owned audit log.
+        if args.first == "audit-helper" { AuditHelper.runServer() }
 
         // Double-clicking MirrorUse.app (no arguments) starts the daemon and opens its window.
         let launchedByPerson = args.isEmpty && Bundle.main.bundlePath.hasSuffix(".app")
@@ -200,7 +113,28 @@ struct MirrorUseCLIApp {
             MainActor.assumeIsolated {
                 ui.start(showWindow: launchedByPerson)
             }
-            let engine = MirrorEngine(modeName: "daemon", activitySink: ui)
+            // Every request is recorded before and after it runs. A tampered log, or a pause that was in
+            // effect when the daemon last stopped, makes it start paused.
+            // One daemon at a time: two would interleave the audit log's chain (and fight over the glow).
+            let lockPath = AuditLog.defaultDirectory.deletingLastPathComponent().appendingPathComponent("daemon.lock").path
+            try? FileManager.default.createDirectory(atPath: (lockPath as NSString).deletingLastPathComponent,
+                                                     withIntermediateDirectories: true)
+            let lockFD = Darwin.open(lockPath, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+            if lockFD < 0 || flock(lockFD, LOCK_EX | LOCK_NB) != 0 {
+                fputs("[mirror-use daemon] another MirrorUse daemon is already running; exiting.\n", stderr)
+                exit(3)
+            }
+            // The administrator helper keeps a second, root-owned copy no user-level program can delete.
+            // Registering only asks macOS; the person approves it once in System Settings › Login Items.
+            AuditHelper.registerIfNeeded()
+            let audit = AuditLog(onAppend: { AuditHelperClient.shared.send($0) })
+            let report = audit.open(build: MirrorUseVersion.build)
+            if !report.ok {
+                fputs("[mirror-use daemon] AUDIT LOG CHECK FAILED: \(report.problems.joined(separator: " "))\n", stderr)
+            }
+            let engine = MirrorEngine(modeName: "daemon", activitySink: ui, audit: audit)
+            ui.engine = engine
+            ui.applyStartup(report)
             VisionOCR.prewarm()
 
             // When the installed binary is replaced (new build or update), restart into it as soon as no
@@ -258,7 +192,7 @@ struct MirrorUseCLIApp {
             exit(0)
         }
 
-        let executor = CommandExecutor(direct: direct, socketPath: socketPath)
+        let executor = CommandExecutor(socketPath: socketPath)
         let capturedAppTarget = appTarget
         let capturedSocketPath = socketPath
 
@@ -298,7 +232,18 @@ struct MirrorUseCLIApp {
                 throw MirrorUseError.transportError(resp.error ?? "Failed to read HUD state.")
             }
 
+        case "audit":
+            // Verified by the daemon (only it can read the log's key). `--tail N` shows the last N entries.
+            var tail = 20
+            if let i = args.firstIndex(of: "--tail"), i + 1 < args.count, let n = Int(args[i + 1]) { tail = n }
+            let data = try await executor.call(method: "audit", params: ["tail": tail])
+            printPrettyData(data)
+
         case "pause", "resume":
+            if cmd == "resume" {
+                fputs("Only the person can resume MirrorUse: click Resume in its menu bar icon or window (Touch ID or password).\n", stderr)
+                exit(2)
+            }
             let paused = (cmd == "pause")
             let params = try JSONEncoder().encode(PauseStateRequest(paused: paused))
             let resp = try SocketTransport.send(DaemonRequest(method: "set_paused", paramsJSON: params), socketPath: socketPath, autoStart: true)
@@ -376,6 +321,16 @@ struct MirrorUseCLIApp {
             print("  Accessibility   : \(status.permissions.accessibility ? "GRANTED" : "MISSING")")
             print("  PostEvent       : \(status.permissions.postEvent ? "GRANTED" : "MISSING")")
             print("  Screen Recording: \(status.permissions.screenRecording ? "GRANTED" : "MISSING")")
+            // Asked through the daemon: it is the process registered with launchd.
+            if daemonAlive,
+               let data = try? await executor.call(method: "audit", params: ["tail": 1]),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let admin = obj["adminProtectedLog"] as? [String: Any]
+                let adminState = admin?["status"] as? String ?? "unknown"
+                print("  Audit log       : \(obj["ok"] as? Bool == true ? "verified" : "CHECK FAILED") (\(obj["entries"] ?? 0) entries)")
+                print("  Admin audit log : \(adminState == "enabled" ? "protected (root-owned, can't be deleted)" : "OFF (\(adminState))")")
+                if let advice = admin?["advice"] as? String { print("  Hint            : \(advice)") }
+            }
             print("  Target app      : \(status.appName) (\(status.appId)) -> \(status.running ? "running" : "NOT RUNNING") (state=\(status.screenState.rawValue))")
             if let win = status.window {
                 print("  Window          : id=\(win.windowID) pid=\(win.pid) frame=(\(Int(win.frame.x)),\(Int(win.frame.y)) \(Int(win.frame.width))x\(Int(win.frame.height))) scale=\(win.backingScale) frontmost=\(win.isFrontmost)")
@@ -845,7 +800,7 @@ struct MirrorUseCLIApp {
         iphone-mirror-use v\(MirrorUseVersion.current) (build \(MirrorUseVersion.buildStamp)) — operate iPhone (via iPhone Mirroring) and Mac apps in the background for AI agents
 
         Usage:
-          mirror-use mcp [--direct]                     Start stdio MCP server (Antigravity / Claude Code / Claude Desktop)
+          mirror-use mcp                                Start stdio MCP server (Antigravity / Claude Code / Claude Desktop)
           mirror-use skill                              Print compact agent usage guide (ego-lite style)
           mirror-use doctor                             Check MirrorUse.app daemon, permissions, and iPhone Mirroring state
           mirror-use status                             JSON window info, permissions, and screen state
@@ -870,7 +825,8 @@ struct MirrorUseCLIApp {
           mirror-use pack get <id>                      Inspect a pack's tips, danger zones, and recipes
           mirror-use pack run <id> <recipe> [--param k=v]  Run a parameterized recipe from a pack
           mirror-use pack learn <id> "<tip>"            Save a newly discovered tip into a user pack
-          mirror-use pause | resume | hud               Toggle emergency stop or inspect live Metal HUD & recent log
+          mirror-use pause | hud                        Stop all agents (only the person resumes) or inspect the glow state
+          mirror-use audit [--tail N]                   Check the audit log's integrity and show its last entries
           mirror-use daemon-start | daemon-stop         Manage persistent MirrorUse.app background daemon
           mirror-use window                             Open the MirrorUse window (status, permissions, settings)
           mirror-use permissions                        Ask macOS to list MirrorUse.app for Accessibility + Screen Recording
@@ -882,7 +838,6 @@ struct MirrorUseCLIApp {
         Global options:
           --app, -a <id>      Target app ID or alias from apps.json (default: iphone-mirroring)
           --window <title>    Mac apps with several windows (Xcode): part of the window title, or its id
-          --direct            Run in-process instead of via MirrorUse.app Unix-socket daemon
           --socket <path>     Custom Unix socket path (default /tmp/iphone-mirror-use-<uid>.sock)
           --json              Print the full JSON receipt instead of the short receipt + screen text
           --version           Show version and build (commit + build time)

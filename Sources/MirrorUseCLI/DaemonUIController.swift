@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import LocalAuthentication
 import MirrorUseCore
 
 /// Thread-safe daemon UI controller managing the macOS Menu Bar status item (`NSStatusItem`),
@@ -8,7 +9,9 @@ import MirrorUseCore
 final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplicationDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var pausedFlag: Bool = false
-    private var hudEnabledFlag: Bool = true
+    /// Always on: every action MirrorUse performs is shown on the window it touches. There is deliberately
+    /// no switch, so neither a person by accident nor an agent can make actions invisible.
+    private let hudEnabledFlag: Bool = true
     private var activeAppName: String? = nil
     private var activeActionName: String? = nil
     private var recentEvents: [ActivityEvent] = []
@@ -24,6 +27,10 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
     private var permissionTimer: Timer?
     private var idleRevertWorkItem: DispatchWorkItem?
     private let socketPath: String
+    /// The floating list of operated apps with the Stop button.
+    @MainActor private var board: ActivityBoard?
+    /// Set once the engine exists, so the person's Stop / Pause / Resume get recorded in the audit log.
+    var engine: MirrorEngine?
 
     init(socketPath: String) {
         self.socketPath = socketPath
@@ -44,11 +51,11 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
                 self?.forEachHUD { $0.theme = theme }
                 self?.model?.themeID = id
             },
-            setGlowEnabled: { [weak self] on in self?.setHUDEnabled(on) },
             restart: { BinaryWatcher().reexec() },
             openPacks: { [weak self] in self?.openPacksFolder() },
             quit: { [weak self] in self?.quitDaemon() }
         ))
+        board = ActivityBoard(onStop: { [weak self] in self?.stopAll() })
         installMainMenu()
         applyPresence()
         refreshStatusButton()
@@ -177,6 +184,29 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
         return pausedFlag
     }
 
+    /// Applies what the audit log says at startup: a pause that was in effect before the daemon restarted
+    /// (so quitting or killing the daemon can't undo Stop), and any sign the log was tampered with.
+    func applyStartup(_ report: AuditLog.Report) {
+        let advice = AuditHelper.statusAdvice
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.board?.setNotice(advice) }
+        }
+        guard report.paused else { return }
+        setPaused(true)
+        let alert = report.problems.isEmpty ? nil
+            : "Audit log check failed: \(report.problems.first ?? ""). MirrorUse is paused until you resume it."
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.board?.setAlert(alert) }
+        }
+    }
+
+    /// The red Stop button: blocks every new action and ends running batches and waits at their next step.
+    func stopAll() {
+        let wasPaused = isPaused()
+        setPaused(true)
+        if !wasPaused { engine?.record(event: "stop_pressed", caller: .person) }
+    }
+
     func setPaused(_ paused: Bool) {
         lock.lock()
         pausedFlag = paused
@@ -187,6 +217,10 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
         lock.unlock()
         DispatchQueue.main.async { [weak self] in
             self?.refreshStatusButton()
+            MainActor.assumeIsolated {
+                self?.board?.setPaused(paused)
+                if !paused { self?.board?.setAlert(nil) }
+            }
             if paused {
                 self?.forEachHUD { $0.fadeOut() }
             }
@@ -224,6 +258,7 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
             guard let self else { return }
             self.idleRevertWorkItem?.cancel()
             self.refreshStatusButton(activeOverride: (event.appName, event.action))
+            MainActor.assumeIsolated { self.board?.update(with: event) }
 
             if hudOn, let frame = event.windowFrame {
                 let finished = event.phase != "start"
@@ -247,7 +282,7 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
                 )
             }
 
-            if event.phase == "finish" {
+            if event.phase != "start" {
                 let work = DispatchWorkItem { [weak self] in
                     guard let self else { return }
                     self.lock.lock()
@@ -382,11 +417,6 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
         presenceItem.target = self
         menu.addItem(presenceItem)
 
-        let hudItem = NSMenuItem(title: "Show Window Activity Border", action: #selector(toggleHUD), keyEquivalent: "")
-        hudItem.target = self
-        hudItem.state = state.hudEnabled ? .on : .off
-        menu.addItem(hudItem)
-
         let styleItem = NSMenuItem(title: "Glow Style", action: nil, keyEquivalent: "")
         let styleMenu = NSMenu()
         let currentTheme = GlowTheme.current
@@ -440,28 +470,31 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
         menu.addItem(quitItem)
     }
 
+    /// Pausing is immediate. Resuming needs the person's Touch ID or login password, so an agent that can
+    /// click the menu bar or the window still can't turn itself back on.
     @objc func togglePause() {
-        setPaused(!isPaused())
-    }
-
-    @objc private func toggleHUD() {
-        lock.lock()
-        let on = !hudEnabledFlag
-        lock.unlock()
-        MainActor.assumeIsolated { setHUDEnabled(on) }
-    }
-
-    @MainActor
-    private func setHUDEnabled(_ on: Bool) {
-        lock.lock()
-        hudEnabledFlag = on
-        lock.unlock()
-        forEachHUD { hud in
-            hud.enabled = on
-            if !on { hud.hideImmediately() }
+        guard isPaused() else {
+            setPaused(true)
+            engine?.record(event: "pause", caller: .person)
+            return
         }
-        model?.glowEnabled = on
+        let context = LAContext()
+        context.localizedFallbackTitle = "Use Password"
+        context.evaluatePolicy(.deviceOwnerAuthentication,
+                               localizedReason: "let agents operate apps through MirrorUse again") { [weak self] ok, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if ok {
+                    self.setPaused(false)
+                    self.engine?.record(event: "resume", caller: .person, note: "confirmed with Touch ID or password")
+                } else {
+                    self.engine?.record(event: "resume_denied", caller: .person,
+                                        note: error.map { "authentication failed: \($0.localizedDescription)" })
+                }
+            }
+        }
     }
+
 
     @objc private func switchPresence() {
         MainActor.assumeIsolated {

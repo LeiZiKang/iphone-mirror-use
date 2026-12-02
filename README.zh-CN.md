@@ -41,7 +41,7 @@
 - **Metal GPU 实时状态浮层 + 菜单栏急停开关（`MirrorUse.app`）**：
   - Agent 操作目标窗口时，**Metal 着色器**沿窗口真实轮廓（含 iPhone 镜像的圆角）画一圈柔和的光：动作进行中变亮，点击处出现涟漪，读屏时一道光带自上而下扫过；窗口上方的小胶囊显示当前动作（如 `51job  Tapping “搜索”`）。可在菜单栏 **Glow Style** 里切换 Violet / Sapphire / Frost / Mint，暂停时固定为琥珀色；用 `mirror-use hud-demo [--theme violet] [--screen 显示器名]` 预览。浮层紧贴在目标窗口之上（被其他窗口遮挡时同样被遮住），会跟随窗口移动，淡出后完全不再绘制。
   - 完全鼠标穿透（`ignoresMouseEvents = true`）、绝不抢焦点（`canBecomeKey = false`）、对截屏与 OCR 完全不可见（`sharingType = .none`），淡出空闲后渲染循环暂停，实测 **0.0% CPU 占用**。
-  - 顶部 **菜单栏状态图标** 实时展示当前操作 App、最近操作记录，并提供一键 **暂停 / 急停开关**（也可命令行 `mirror-use pause` / `mirror-use resume`）。
+  - 顶部 **菜单栏状态图标** 实时展示当前操作 App、最近操作记录，并提供 **暂停 / 急停**。恢复需要你的 Touch ID 或密码，见下文「安全」。
 - **可扩展的「经验包」体系（Experience Packs / Playbooks）**：
   - 类似插件/商店的 JSON 规范，存放在 `~/.config/iphone-mirror-use/packs/<app-id>.json`。
   - 支持**屏幕自动匹配**（`mirror_pack_list`）、**沉淀避坑提示与禁区**（`tips` / `dangerZones`）、**一键运行参数化配方**（`mirror_pack_run`，支持 `{{param}}` 模板变量），也支持 **Agent 在实操中自己总结并保存新经验**（`mirror_pack_save`）。
@@ -132,6 +132,23 @@ Gemini CLI（`~/.gemini/settings.json`）、Antigravity、Claude Desktop、Curso
 - **菜单命令**：`mirror-use --app xcode --window MyApp menu "View > Navigators > Find"` 针对这个窗口按下菜单项，而不是当前活动的窗口；路径写错时会列出可选项。属于菜单快捷键的按键（如 `cmd+a`）也会这样按对应的菜单项。
 - **限制。** 如果用户正在前台使用这个 App 的另一个窗口，菜单命令和按键会被拒绝，不会切走用户的窗口。有些命令只在 App 真正位于前台时执行，比如 Xcode 的 Build、Run、Test：加 `--foreground`（MCP 用 `foreground: true`），会等用户停手后把 App 短暂调到前台，再把焦点还给用户的 App。不加时这类命令不会执行，`--settle` 会给出 `WARNING:`。如果这个 App 的其他窗口正弹着模态对话框（如 Xcode 的“文件已在磁盘上被修改”），命令会被拒绝并附上对话框文字；`status` 会把它标为 `isModal`。构建最可靠的方式仍是 `xcodebuild`。
 
+## 安全：每个操作都看得见、有记录、能叫停
+
+一个能读、能操作 Mac 上任何 App 的工具，必须有 Agent 绕不过去的限制。这些限制做在 MirrorUse.app 里，不靠 Agent 自觉：
+
+- **只有一个地方执行操作。** Agent（MCP 或命令行）只发请求，所有操作都在 MirrorUse.app 里执行。没有进程内模式（`--direct` 已移除），所以没有操作能跳过光效和日志。
+- **每个操作都会显示。** 被操作窗口周围的光效不能关闭。只要有操作在进行，所有屏幕最上层都会浮出一个列表：正在操作哪些 App、由哪个 Agent（模型和 effort）操作、已经多久，还有红色的 **Stop all agents** 按钮。它不抢焦点，也不会出现在截图里。
+- **停下后只有你能恢复。** Stop（或 `mirror-use pause`、菜单栏）会拦住所有新操作，正在跑的 batch、经验包和等待会在下一步结束。只有你能恢复：在菜单栏或 MirrorUse 窗口里点恢复，再用 Touch ID 或密码确认；`mirror-use resume` 和 socket 都会拒绝。退出或杀掉 MirrorUse 后，暂停状态依然保留。
+- **每个请求都有记录，由 App 记，不由 Agent 记。** 谁发的请求由内核告诉 App：连上 socket 的进程，一路追到启动它的 Agent。日志记录 Agent（Claude Code、Codex、Gemini……）、它的代码签名、模型、effort 和会话 ID（取自 Agent 自己的启动参数，请求改不了）、宿主 App、项目目录、时间、请求内容（长文本截断）和结果。每个请求在执行前写一条，结束后再写一条。
+- **日志被改动会被发现。** 日志在 `~/Library/Application Support/MirrorUse/audit/`（只能追加的文件）。每行和上一行用哈希串起来，并用一把只有 MirrorUse.app 能读的钥匙串密钥签名；最新一条也记在钥匙串里。改、插、调换或删除行都会被发现，MirrorUse 随后以暂停状态启动，并在浮动列表里提示你。每条记录还会同步一份到 macOS 统一日志，只有管理员能清除：`log show --predicate 'subsystem == "io.github.leizikang.iphonemirroruse"'`。
+- **有些 App 不让 Agent 碰。** Agent 不能读取、操作或登记：MirrorUse 自己、系统设置、钥匙串访问、密码 App、密码管理器、终端类 App、脚本编辑器、自动操作、快捷指令、活动监视器、Agent 类 App（Claude、Codex/ChatGPT、Antigravity、Cursor、VS Code、Windsurf）和 Surge。这些地方能让 Agent 批准自己的权限、执行命令、读到密码或改网络保护。名单写在代码里，没有 Agent 能改的设置。
+
+- **有一份以你身份运行的程序删不掉的副本。** MirrorUse.app 会装一个以 root 运行的小助手（只需批准一次：系统设置 › 通用 › 登录项与扩展 › 允许在后台，输入管理员密码）。它在 `/Library/Application Support/MirrorUse/audit` 里单独记一条链：目录属于 root，文件带系统级只追加标志（用 `rm` 也删不掉、截不断、改不了名），签名密钥只有 root 能读。它只接受与 MirrorUse.app 签名完全一致的进程发来的记录。批准之前，`mirror-use doctor`、`mirror-use audit` 和浮动列表都会提示这份副本没开。
+
+用 `mirror-use audit [--tail N]` 检查日志：它会校验两条链，并显示最近的记录。
+
+**还防不住的。** 以 root 运行的程序（或者管理员自己）仍然可以改这份副本。这份副本从你批准助手时开始记录，之前的记录只在用户副本和统一日志里。另外，如果某个 Agent 的宿主 App（终端、IDE）自己有辅助功能权限，它可以不经过 MirrorUse 直接操作 App：辅助功能和屏幕录制权限只给 MirrorUse.app。
+
 ## 怎么看结果
 
 - **读屏（snapshot）** 列出文字及其编号（`@5`）和位置。Mac App 里还会列出辅助功能控件，标为 `<button>`、`<tab>`、`<input>`，包括文字识别读不到的图标按钮和浅色占位文字；没有名字的图标按钮显示为 `"icon" <button>`（比如返回箭头）。被列表边缘或底栏挡掉一半的行会被去掉，深色页面也能读。
@@ -164,6 +181,9 @@ Agent 不用重连：后台 App 和所有已连接的 MCP 服务会自己切到�
 | 菜单命令或按键报错 "is in front and another of its windows is active" | 用户正在用这个 App 的另一个窗口；稍后再试，或点 Agent 自己窗口里的按钮。 |
 | Xcode 的 Build / Run 没反应（`--settle` 后有 `WARNING:`） | Xcode 只在前台时执行这些命令：加 `--foreground`。如果报错 "is showing a dialog"，需要先有人处理那个对话框。 |
 | 菜单栏里看不到 MirrorUse | 菜单栏放不下时 macOS 会隐藏图标。在 MirrorUse 窗口里改为显示在 **Dock**。 |
+| MirrorUse 暂停了，Agent 恢复不了 | 设计如此：在菜单栏或 MirrorUse 窗口里恢复（Touch ID 或密码）。 |
+| `<App> is protected` | Agent 不能通过 MirrorUse 操作这个 App，这一步请自己做。 |
+| 浮动列表提示审计日志校验失败 | 运行 `mirror-use audit` 看哪些记录有问题，看过后在菜单栏恢复。 |
 | Agent 好像在用旧代码 | 对比 `mirror-use --version` 和 `git log -1`，重新运行 `./scripts/build-app.sh`。 |
 
 ---

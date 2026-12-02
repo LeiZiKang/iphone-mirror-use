@@ -600,7 +600,7 @@ final class WindowOverlayHUD {
         if triggerScan { renderer.scan() }
 
         panel.alphaValue = 1
-        if !panel.isVisible { orderPanel() }
+        if !panel.isVisible || !isStackedDirectlyAboveTarget() { orderPanel() }
         if activityToken == nil {
             activityToken = ProcessInfo.processInfo.beginActivity(
                 options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
@@ -758,7 +758,10 @@ final class WindowOverlayHUD {
             windowFrameCG = bounds
             layout()
         }
-        if CACurrentMediaTime() - lastOrderAt > 0.5 {
+        // Apps reorder their own windows when one becomes main (background clicks and menu commands do
+        // that), which can push the target above the glow; check often so the glow is back within ~0.1 s.
+        let interval = (renderer?.targetBusy ?? 0) > 0 ? 0.03 : 0.1
+        if CACurrentMediaTime() - lastOrderAt > interval {
             lastOrderAt = CACurrentMediaTime()
             if !isStackedDirectlyAboveTarget() { orderPanel() }
         }

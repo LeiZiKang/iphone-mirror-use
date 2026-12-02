@@ -97,7 +97,6 @@ struct MirrorUseActions {
     var togglePause: () -> Void
     var setPresence: (Presence) -> Void
     var setTheme: (String) -> Void
-    var setGlowEnabled: (Bool) -> Void
     var restart: () -> Void
     var openPacks: () -> Void
     var quit: () -> Void
@@ -218,15 +217,12 @@ struct MainView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                Toggle("Activity glow around the operated window", isOn: Binding(
-                    get: { model.glowEnabled }, set: { actions.setGlowEnabled($0) }
-                ))
+                Text("Activity glow (always on, so every action is visible)")
                 Spacer()
                 Picker("", selection: Binding(get: { model.themeID }, set: { actions.setTheme($0) })) {
                     ForEach(GlowTheme.all, id: \.id) { Text($0.name).tag($0.id) }
                 }
                 .frame(width: 120)
-                .disabled(!model.glowEnabled)
             }
         }
     }

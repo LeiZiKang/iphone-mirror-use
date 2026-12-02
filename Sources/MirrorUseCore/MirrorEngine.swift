@@ -28,9 +28,25 @@ public final class MirrorEngine: @unchecked Sendable {
     private var snapshotFingerprints: [String: FrameDiff.Fingerprint] = [:]
     private let stateLock = NSLock()
 
-    public init(modeName: String = "daemon", activitySink: (any ActivitySink)? = nil) {
+    /// Written by the daemon for every request (nil only in tests and previews).
+    public let audit: AuditLog?
+
+    public init(modeName: String = "daemon", activitySink: (any ActivitySink)? = nil, audit: AuditLog? = nil) {
         self.modeName = modeName
         self.activitySink = activitySink
+        self.audit = audit
+    }
+
+    /// Who sent the request being handled, as the daemon read it from the socket.
+    @TaskLocal public static var caller: CallerIdentity?
+
+    /// Methods too frequent and harmless to log (health checks and the glow's own state).
+    static let unaudited: Set<String> = ["ping", "hud_state"]
+
+    /// Records something the daemon or the person did outside a request (Stop button, resume, shutdown).
+    public func record(event: String, caller: CallerIdentity?, note: String? = nil) {
+        audit?.append(AuditEntry(seq: 0, time: "", event: event, prev: "", caller: caller,
+                                 daemonPid: getpid(), daemonBuild: MirrorUseVersion.build, note: note))
     }
 
     private func ensureNotPaused() throws {
@@ -41,6 +57,24 @@ public final class MirrorEngine: @unchecked Sendable {
         }
     }
 
+    /// Activities this request started and has not finished yet. When the request fails, each one is
+    /// closed with a "failed" event so the glow never keeps saying "working" after an error.
+    final class OpenActivities: @unchecked Sendable {
+        private let lock = NSLock()
+        private var open: [String: (MirrorWindowInfo, String, String)] = [:]
+        func started(_ window: MirrorWindowInfo, _ action: String, _ detail: String) {
+            lock.lock(); open["\(window.windowID):\(action)"] = (window, action, detail); lock.unlock()
+        }
+        func finished(_ window: MirrorWindowInfo, _ action: String) {
+            lock.lock(); open["\(window.windowID):\(action)"] = nil; lock.unlock()
+        }
+        func drain() -> [(MirrorWindowInfo, String, String)] {
+            lock.lock(); defer { open.removeAll(); lock.unlock() }
+            return Array(open.values)
+        }
+    }
+    @TaskLocal static var openActivities: OpenActivities?
+
     private func emitActivity(
         window: MirrorWindowInfo,
         action: String,
@@ -49,7 +83,13 @@ public final class MirrorEngine: @unchecked Sendable {
         phase: String,
         elapsedMs: Int? = nil
     ) {
+        if phase == "start" {
+            Self.openActivities?.started(window, action, detail)
+        } else {
+            Self.openActivities?.finished(window, action)
+        }
         activitySink?.handleActivity(ActivityEvent(
+            caller: Self.caller?.label,
             appId: window.appId,
             appName: window.appName,
             action: action,
@@ -149,7 +189,13 @@ public final class MirrorEngine: @unchecked Sendable {
     private func resolveTarget(_ app: String?) throws -> (target: AppTargetConfig, window: MirrorWindowInfo) {
         let (appPart, selector) = WindowLocator.splitWindowSelector(app)
         var target = try AppRegistry.resolve(appPart)
+        if ProtectedApps.isProtected(bundleID: target.bundleId, appName: target.name) {
+            throw ProtectedApps.refusal(target.name)
+        }
         let win = try WindowLocator.locateWindow(for: target, window: selector)
+        if ProtectedApps.isProtected(bundleID: win.bundleId, appName: win.appName) {
+            throw ProtectedApps.refusal(win.appName)
+        }
         if target.kind == .macosApp || selector != nil {
             target.id = "\(target.id)@\(win.windowID)"
         }
@@ -899,6 +945,7 @@ public final class MirrorEngine: @unchecked Sendable {
         let frontBefore = WindowLocator.frontmostAppName()
 
         while true {
+            try ensureNotPaused() // Stop ends a wait too
             let res = try await ocr(OCRRequest(app: request.app, query: request.query, caseSensitive: false, fast: false))
             let found = !res.items.isEmpty
             if (!request.disappear && found) || (request.disappear && !found) {
@@ -986,6 +1033,7 @@ public final class MirrorEngine: @unchecked Sendable {
         var anyCursorMoved = false
 
         for step in request.actions {
+            try ensureNotPaused() // the Stop button ends a running batch (and pack) before its next step
             let op = step.op.lowercased()
             let receipt: ActionReceipt
             switch op {
@@ -1294,10 +1342,43 @@ public final class MirrorEngine: @unchecked Sendable {
 
     // MARK: - RPC Dispatcher
 
-    public func dispatch(_ req: DaemonRequest) async -> DaemonResponse {
-        await LaneGate.shared.run(laneKeys(method: req.method, paramsJSON: req.paramsJSON)) {
-            await dispatchUnlocked(req)
+    public func dispatch(_ req: DaemonRequest, caller: CallerIdentity? = nil) async -> DaemonResponse {
+        let audited = audit != nil && !Self.unaudited.contains(req.method)
+        let app = req.paramsJSON
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            .flatMap { $0["app"] as? String }
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        if audited {
+            // Written before anything happens, so even an action that never returns leaves a trace.
+            audit?.append(AuditEntry(
+                seq: 0, time: "", event: "request", prev: "", requestId: req.id, method: req.method, app: app,
+                params: AuditLog.summarize(params: req.paramsJSON), caller: caller,
+                daemonPid: getpid(), daemonBuild: MirrorUseVersion.build
+            ))
         }
+        let open = OpenActivities()
+        let resp = await Self.$caller.withValue(caller) {
+            await Self.$openActivities.withValue(open) {
+                await LaneGate.shared.run(laneKeys(method: req.method, paramsJSON: req.paramsJSON)) {
+                    await dispatchUnlocked(req)
+                }
+            }
+        }
+        if audited {
+            audit?.append(AuditEntry(
+                seq: 0, time: "", event: "result", prev: "", requestId: req.id, method: req.method, app: app,
+                caller: caller, ok: resp.ok, error: resp.error.map { String($0.prefix(500)) },
+                result: AuditLog.summarize(result: resp.resultJSON),
+                elapsedMs: Int((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000),
+                daemonPid: getpid(), daemonBuild: MirrorUseVersion.build
+            ))
+        }
+        // An action that started (glow on) and then threw: show it as failed instead of busy.
+        for (window, action, _) in open.drain() {
+            let reason = (resp.error ?? "error").prefix(60)
+            emitActivity(window: window, action: action, detail: "failed: \(reason)", phase: "failed")
+        }
+        return resp
     }
 
     private func dispatchUnlocked(_ req: DaemonRequest) async -> DaemonResponse {
@@ -1318,11 +1399,6 @@ public final class MirrorEngine: @unchecked Sendable {
             case "ping":
                 let data = try encoder.encode(["pong": MirrorUseVersion.current])
                 return DaemonResponse(id: req.id, ok: true, resultJSON: data)
-            case "hud_event":
-                guard let p = req.paramsJSON else { throw MirrorUseError.invalidArgument("Missing hud_event params") }
-                let ev = try decoder.decode(ActivityEvent.self, from: p)
-                activitySink?.handleActivity(ev)
-                return DaemonResponse(id: req.id, ok: true, resultJSON: Data("{\"ok\":true}".utf8))
             case "hud_state":
                 let state = activitySink?.currentHUDState()
                     ?? HUDStateResponse(paused: false, hudEnabled: false, activeApp: nil, activeAction: nil, recent: [])
@@ -1330,6 +1406,16 @@ public final class MirrorEngine: @unchecked Sendable {
             case "set_paused":
                 guard let p = req.paramsJSON else { throw MirrorUseError.invalidArgument("Missing set_paused params") }
                 let pr = try decoder.decode(PauseStateRequest.self, from: p)
+                // Anyone may stop MirrorUse; only the person can start it again (menu bar or window).
+                // Otherwise an agent could undo the person's pause.
+                if !pr.paused, activitySink?.isPaused() == true {
+                    throw MirrorUseError.permissionDenied(
+                        "Only the person can resume MirrorUse: click Resume in the menu bar or the MirrorUse window."
+                    )
+                }
+                if pr.paused != (activitySink?.isPaused() == true) {
+                    record(event: pr.paused ? "pause" : "resume", caller: Self.caller)
+                }
                 activitySink?.setPaused(pr.paused)
                 let state = activitySink?.currentHUDState()
                     ?? HUDStateResponse(paused: pr.paused, hudEnabled: false, activeApp: nil, activeAction: nil, recent: [])
@@ -1342,13 +1428,34 @@ public final class MirrorEngine: @unchecked Sendable {
                 return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(res))
             case "apps_add":
                 guard let p = req.paramsJSON else { throw MirrorUseError.invalidArgument("Missing apps_add params") }
-                let saved = try AppRegistry.upsert(try decoder.decode(AppAddRequest.self, from: p))
+                let add = try decoder.decode(AppAddRequest.self, from: p)
+                if ProtectedApps.isProtected(bundleID: add.bundleId, appName: add.name) { throw ProtectedApps.refusal(add.name) }
+                let saved = try AppRegistry.upsert(add)
                 return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(saved))
             case "apps_remove":
                 guard let p = req.paramsJSON else { throw MirrorUseError.invalidArgument("Missing apps_remove params") }
                 let rem = try decoder.decode(AppRemoveRequest.self, from: p)
                 let removed = try AppRegistry.remove(id: rem.id)
                 return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(["removed": removed]))
+            case "audit":
+                let params = req.paramsJSON.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+                guard let audit else { throw MirrorUseError.invalidArgument("This process keeps no audit log.") }
+                let count = max(1, min(params["tail"] as? Int ?? 20, 500))
+                let report = audit.verify()
+                let entries = audit.tail(count).compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) }
+                var admin: [String: Any] = ["status": AuditHelper.status]
+                if let advice = AuditHelper.statusAdvice { admin["advice"] = advice }
+                let client = AuditHelperClient.shared
+                admin["sentThisSession"] = client.sent
+                admin["failedThisSession"] = client.failed
+                if let e = client.lastError { admin["lastError"] = e }
+                if let r = client.report(tail: min(count, 5)) { admin["log"] = r }
+                let out: [String: Any] = [
+                    "ok": report.ok, "entries": report.entries, "lastSeq": report.lastSeq, "problems": report.problems,
+                    "paused": report.paused, "directory": report.directory, "tail": entries, "adminProtectedLog": admin,
+                ]
+                let data = try JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                return DaemonResponse(id: req.id, ok: true, resultJSON: data)
             case "status":
                 let stReq = try req.paramsJSON.map { try decoder.decode(StatusRequest.self, from: $0) } ?? StatusRequest()
                 let res = await status(app: stReq.app, checkScreenState: true)

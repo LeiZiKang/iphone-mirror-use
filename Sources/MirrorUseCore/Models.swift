@@ -5,6 +5,9 @@ public enum MirrorUseVersion {
     public static let bundleIdentifier = "com.apple.ScreenContinuity"
     public static let hostBundleIdentifier = "io.github.leizikang.iphonemirroruse"
 
+    /// `buildStamp`, read once.
+    public static let build: String = buildStamp
+
     /// "<commit> <date>" written by scripts/build-app.sh into the installed app, or "dev build".
     public static var buildStamp: String {
         // The real executable path (the shell may have found us through ~/.local/bin by bare name).

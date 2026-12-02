@@ -128,7 +128,7 @@ public struct SnapshotResult: Codable, Sendable {
 }
 
 /// Holds the active snapshot's `@1..@N` ref table for one app and builds compact ego-lite-style semantic snapshots.
-/// Persists the latest ref table per app ID to a user-only cache file (`0600`) so stateless `--direct` CLI calls
+/// Persists the latest ref table per app ID to a user-only cache file (`0600`) so stateless CLI calls
 /// resolve `@ref` handles seamlessly without colliding across apps.
 public struct SnapshotStore: Sendable {
     private struct PersistedSnapshot: Codable {

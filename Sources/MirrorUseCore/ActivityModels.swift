@@ -14,8 +14,11 @@ public struct ActivityEvent: Codable, Sendable {
     public let windowID: UInt32?
     /// Approximate corner radius of the target window in points, so the glow hugs its real outline.
     public let cornerRadius: Double?
+    /// Who asked for the action ("claude-code · claude-opus-5-5 · high"), read by the daemon from the socket.
+    public let caller: String?
 
     public init(
+        caller: String? = nil,
         timestamp: String = ISO8601DateFormatter().string(from: Date()),
         appId: String,
         appName: String,
@@ -39,6 +42,7 @@ public struct ActivityEvent: Codable, Sendable {
         self.elapsedMs = elapsedMs
         self.windowID = windowID
         self.cornerRadius = cornerRadius
+        self.caller = caller
     }
 }
 
