@@ -52,7 +52,7 @@ public final class MirrorEngine: @unchecked Sendable {
     private func ensureNotPaused() throws {
         if activitySink?.isPaused() == true {
             throw MirrorUseError.permissionDenied(
-                "MirrorUse is paused by user (click Resume in Menu Bar or run 'mirror-use resume')."
+                "MirrorUse is paused by the person (Stop). Stop and tell them; only they can resume it, from the MirrorUse menu bar icon or window."
             )
         }
     }
@@ -1381,10 +1381,18 @@ public final class MirrorEngine: @unchecked Sendable {
         return resp
     }
 
+    /// Everything that reads or operates an app. Stop blocks all of it, reads included: after Stop no agent
+    /// should still be looking at the person's apps.
+    static let appMethods: Set<String> = [
+        "snapshot", "screenshot", "ocr", "click", "fill", "swipe", "scroll", "type", "key", "menu",
+        "click_text", "wait_text", "wait_change", "batch", "pack_run",
+    ]
+
     private func dispatchUnlocked(_ req: DaemonRequest) async -> DaemonResponse {
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()
         do {
+            if Self.appMethods.contains(req.method) { try ensureNotPaused() }
             switch req.method {
             case "show_window":
                 MirrorEngine.showWindowHandler?()
