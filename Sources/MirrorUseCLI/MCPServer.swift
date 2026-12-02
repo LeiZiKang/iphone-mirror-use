@@ -116,7 +116,13 @@ final class MCPServer {
         }
     }
 
-    private func handleToolCall(name: String, args: [String: Any], decoder: JSONDecoder) async -> [String: Any] {
+    private func handleToolCall(name: String, args rawArgs: [String: Any], decoder: JSONDecoder) async -> [String: Any] {
+        // `window` travels inside `app` ("xcode@MyApp") so every request type carries it unchanged.
+        var args = rawArgs
+        if let window = (rawArgs["window"] as? String)?.trimmingCharacters(in: .whitespaces), !window.isEmpty {
+            args["app"] = "\((rawArgs["app"] as? String) ?? "")@\(window)"
+            args["window"] = nil
+        }
         do {
             switch name {
             case "mirror_apps":
@@ -164,7 +170,9 @@ final class MCPServer {
                     outPath: stringArg(args, "outPath"),
                     includeBase64: true
                 )
-                let data = try await executor.call(method: "snapshot", params: opts)
+                var snapOpts = opts
+                snapOpts.ocr = args["ocr"] as? Bool
+                let data = try await executor.call(method: "snapshot", params: snapOpts)
                 let snap = try decoder.decode(SnapshotResult.self, from: data)
                 return snapshotContent(snap)
 
@@ -202,7 +210,9 @@ final class MCPServer {
                     observe: parseObserve(stringArg(args, "observe"), default: .none),
                     screenshotOptions: parseShotOptions(args)
                 )
-                let data = try await executor.call(method: "click", params: req)
+                var fgReq = req
+                fgReq.foreground = args["foreground"] as? Bool
+                let data = try await executor.call(method: "click", params: fgReq)
                 let receipt = try decoder.decode(ActionReceipt.self, from: data)
                 return receiptContent(receipt)
 
@@ -263,7 +273,26 @@ final class MCPServer {
                     observe: parseObserve(stringArg(args, "observe"), default: .none),
                     screenshotOptions: parseShotOptions(args)
                 )
-                let data = try await executor.call(method: "key", params: req)
+                var fgReq = req
+                fgReq.foreground = args["foreground"] as? Bool
+                let data = try await executor.call(method: "key", params: fgReq)
+                let receipt = try decoder.decode(ActionReceipt.self, from: data)
+                return receiptContent(receipt)
+
+            case "mirror_menu":
+                guard let path = stringArg(args, "path") else {
+                    throw MirrorUseError.invalidArgument("mirror_menu requires 'path', e.g. \"Product > Build\".")
+                }
+                let req = MenuRequest(
+                    app: stringArg(args, "app"),
+                    path: path,
+                    waitAfterMs: intArg(args, "waitAfterMs", default: 0),
+                    settle: boolArg(args, "settle", default: false),
+                    observe: parseObserve(stringArg(args, "observe"), default: .none)
+                )
+                var fgReq = req
+                fgReq.foreground = args["foreground"] as? Bool
+                let data = try await executor.call(method: "menu", params: fgReq)
                 let receipt = try decoder.decode(ActionReceipt.self, from: data)
                 return receiptContent(receipt)
 
@@ -599,16 +628,17 @@ final class MCPServer {
         ],
         [
             "name": "mirror_status",
-            "description": "Inspect window bounds, permissions (Accessibility & Screen Recording), safe tap Y limit, and screen state for iPhone Mirroring or any registered app in apps.json without stealing focus.",
+            "description": "Inspect window bounds, permissions (Accessibility & Screen Recording), safe tap Y limit, and screen state for iPhone Mirroring or any registered app in apps.json without stealing focus. For Mac apps it also lists every window (`windows`), to pass as `window` when the app has several (Xcode projects).",
             "inputSchema": ["type": "object", "properties": ["app": appProp]],
         ],
         [
             "name": "mirror_snapshot",
-            "description": "FAST text-first screen snapshot of the target app. Runs native Apple Vision OCR (~300ms; Mac / iOS-on-Mac apps also list Accessibility controls as <button>/<tab>/<input>) and returns structured top_bar/content/bottom_bar text with clickable @1..@N refs and logical coordinates. Set withScreenshot=true to also receive a Set-of-Mark annotated image.",
+            "description": "FAST text-first screen snapshot of the target app. Runs native Apple Vision OCR (~300ms; iOS-on-Mac apps also list Accessibility controls as <button>/<tab>/<input>); Mac apps are read straight from Accessibility (exact text, ~50ms, code editor lines as <line N>) and returns structured top_bar/content/bottom_bar text with clickable @1..@N refs and logical coordinates. Set withScreenshot=true to also receive a Set-of-Mark annotated image.",
             "inputSchema": [
                 "type": "object",
                 "properties": [
                     "fast": ["type": "boolean", "description": "Use faster lower-accuracy OCR (default false)."],
+                    "ocr": ["type": "boolean", "description": "Mac apps are read from Accessibility (exact text, fast). Set true to also run text recognition on the image, for canvases, previews and other content Accessibility can't see."],
                     "withScreenshot": ["type": "boolean", "description": "Also attach an image of the iPhone screen (default false for maximum speed)."],
                     "annotate": ["type": "boolean", "description": "Draw @1..@N Set-of-Mark badges on the attached screenshot (default true)."],
                     "grid": ["type": "boolean", "description": "Overlay logical coordinate gridlines on attached screenshot (default false)."],
@@ -640,6 +670,7 @@ final class MCPServer {
             "inputSchema": [
                 "type": "object",
                 "properties": [
+                    "foreground": ["type": "boolean", "description": "Mac apps: bring the app forward for a moment (after a pause in the person's typing) and give focus back. Only for commands that do nothing in the background, such as Xcode's Build, Run and Test. Default false."],
                     "target": ["type": "string", "description": "Snapshot ref (e.g. '@5') or text selector (e.g. 'text=Messages')."],
                     "occurrence": ["type": "integer", "description": "0-based match index when using text=... (default 0)."],
                     "x": ["type": "number", "description": "Logical X coordinate inside the target window."],
@@ -691,13 +722,28 @@ final class MCPServer {
         ],
         [
             "name": "mirror_key",
-            "description": "Send a key, or an iPhone Mirroring shortcut, silently in the background. Supports 'home' (Cmd+1), 'app_switcher' (Cmd+2), 'spotlight' (Cmd+3), 'return', 'delete', 'escape', 'tab', arrows, and modifier combos like 'cmd+a'.",
+            "description": "Send a key, or an iPhone Mirroring shortcut, silently in the background. Supports 'home' (Cmd+1), 'app_switcher' (Cmd+2), 'spotlight' (Cmd+3), 'return', 'delete', 'escape', 'tab', arrows, and modifier combos like 'cmd+a'. In Mac apps a shortcut that belongs to a menu item (cmd+b) presses that item for the target window.",
             "inputSchema": [
                 "type": "object",
                 "required": ["key"],
                 "properties": [
+                    "foreground": ["type": "boolean", "description": "Mac apps: bring the app forward for a moment (after a pause in the person's typing) and give focus back. Only for commands that do nothing in the background, such as Xcode's Build, Run and Test. Default false."],
                     "key": ["type": "string", "description": "Key name or combo (e.g. 'home', 'app_switcher', 'spotlight', 'return', 'delete', 'cmd+a')."],
                     "repeatCount": ["type": "integer", "description": "Number of times to press (default 1)."],
+                    "settle": ["type": "boolean"],
+                    "observe": ["type": "string", "enum": ["none", "snapshot", "screenshot", "both"]],
+                ],
+            ],
+        ],
+        [
+            "name": "mirror_menu",
+            "description": "Mac apps: press a menu item by path for the target window, e.g. 'Product > Build', 'View > Navigators > Find'. With several windows (Xcode projects) the command acts on the window you target, not whichever is active; the app stays in the background. An unknown path lists the available items.",
+            "inputSchema": [
+                "type": "object",
+                "required": ["path"],
+                "properties": [
+                    "foreground": ["type": "boolean", "description": "Mac apps: bring the app forward for a moment (after a pause in the person's typing) and give focus back. Only for commands that do nothing in the background, such as Xcode's Build, Run and Test. Default false."],
+                    "path": ["type": "string", "description": "Menu path with '>' between levels, e.g. 'Product > Build'. Trailing '…' is optional."],
                     "settle": ["type": "boolean"],
                     "observe": ["type": "string", "enum": ["none", "snapshot", "screenshot", "both"]],
                 ],
@@ -888,12 +934,18 @@ final class MCPServer {
             "mirror_snapshot", "mirror_screenshot", "mirror_click", "mirror_fill",
             "mirror_type", "mirror_key", "mirror_scroll", "mirror_swipe",
             "mirror_ocr", "mirror_wait", "mirror_batch", "mirror_pack_list", "mirror_pack_run",
+            "mirror_status", "mirror_menu",
+        ]
+        let windowProp: [String: Any] = [
+            "type": "string",
+            "description": "Mac apps with several windows (e.g. Xcode projects): part of the window title (\"MyApp\") or its window id. mirror_status lists the app's windows. Default: the app's main window. Several agents can work at once, each in its own window or app.",
         ]
         for idx in base.indices {
             if let name = base[idx]["name"] as? String, appTools.contains(name),
                var schema = base[idx]["inputSchema"] as? [String: Any],
                var props = schema["properties"] as? [String: Any] {
                 props["app"] = appProp
+                props["window"] = windowProp
                 schema["properties"] = props
                 base[idx]["inputSchema"] = schema
             }

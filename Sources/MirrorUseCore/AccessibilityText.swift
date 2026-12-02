@@ -32,7 +32,8 @@ public enum AccessibilityText {
         var hit: AXUIElement?
         let x = Float(window.frame.x + Double(local.x))
         let y = Float(window.frame.y + Double(local.y))
-        guard AXUIElementCopyElementAtPosition(app, x, y, &hit) == .success, var current = hit else { return nil }
+        guard AXUIElementCopyElementAtPosition(app, x, y, &hit) == .success, var current = hit,
+              AccessibilitySnapshot.belongs(current, to: window) else { return nil }
         // The hit can be a child (e.g. a clear button or text run); walk up a few levels.
         for _ in 0..<4 {
             if isEditableText(current) { return current }
@@ -40,6 +41,30 @@ public enum AccessibilityText {
             current = parent as! AXUIElement // swiftlint:disable:this force_cast
         }
         return nil
+    }
+
+    /// The text field to type into for `window` when no target was given: the app's focused field if
+    /// it is in this window (another window's focused field belongs to someone else's work), else the
+    /// window's largest editable text area (a document or source editor).
+    public static func typingTarget(in window: MirrorWindowInfo) -> AXUIElement? {
+        if let focused = focusedElement(pid: window.pid), AccessibilitySnapshot.belongs(focused, to: window) {
+            return focused
+        }
+        guard let root = AccessibilitySnapshot.windowElement(for: window) else { return nil }
+        var best: (AXUIElement, CGFloat)?
+        var stack: [(AXUIElement, Int)] = [(root, 0)]
+        var visited = 0
+        while let (el, depth) = stack.popLast(), visited < 3_000 {
+            visited += 1
+            if (attribute(el, kAXRoleAttribute) as? String) == "AXTextArea", isEditableText(el),
+               let f = AccessibilitySnapshot.frame(el), f.width * f.height > (best?.1 ?? 0) {
+                best = (el, f.width * f.height)
+            }
+            if depth < 40, let kids = attribute(el, kAXChildrenAttribute) as? [AXUIElement] {
+                for k in kids { stack.append((k, depth + 1)) }
+            }
+        }
+        return best?.0
     }
 
     /// The app's focused editable text element, if any.
@@ -79,6 +104,28 @@ public enum AccessibilityText {
     /// Appends `text` (or replaces the content when `replace` is true) and verifies the field took it.
     @discardableResult
     public static func write(_ text: String, to element: AXUIElement, replace: Bool) throws -> String {
+        // A multi-line editor (Xcode's source editor, notes) gets the text at its caret, like typing;
+        // writing its whole value would rewrite the document and always append at the end.
+        if !replace, (attribute(element, kAXRoleAttribute) as? String) == "AXTextArea" {
+            var settable: DarwinBoolean = false
+            AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable)
+            if settable.boolValue {
+                let before = value(of: element)
+                let err = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFString)
+                guard err == .success else {
+                    throw MirrorUseError.inputFailed("Inserting text at the caret through Accessibility failed (AXError \(err.rawValue)).")
+                }
+                var after = value(of: element)
+                for _ in 0..<5 where after == before && !text.isEmpty {
+                    usleep(30_000)
+                    after = value(of: element)
+                }
+                if !text.isEmpty && after == before {
+                    throw MirrorUseError.inputFailed("The editor did not accept the text.")
+                }
+                return after
+            }
+        }
         let before = replace ? "" : value(of: element)
         let target = before + text
         AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)

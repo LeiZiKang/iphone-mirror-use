@@ -84,9 +84,11 @@ public enum BackgroundInput {
             }
         }
 
-        var winsRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &winsRef) == .success,
-           let axWin = (winsRef as? [AXUIElement])?.first {
+        // Make the window main/focused only when the app has just this one window (iPhone Mirroring,
+        // iOS apps). With several (Xcode projects) that would switch the main window under whoever
+        // is using another one.
+        let windowCount = (AccessibilitySnapshot.attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.count ?? 0
+        if windowCount <= 1, let axWin = AccessibilitySnapshot.windowElement(for: window) {
             AXUIElementSetAttributeValue(axWin, kAXMainAttribute as CFString, kCFBooleanTrue)
             AXUIElementSetAttributeValue(axWin, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         }
@@ -724,6 +726,339 @@ public enum BackgroundInput {
         "redo": ("Edit", "Redo"),
     ]
 
+    // MARK: - Menu commands for Mac apps (any depth, aimed at one window)
+
+    private static func axAttr(_ e: AXUIElement, _ name: String) -> AnyObject? {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v as AnyObject? : nil
+    }
+
+    static func normalizedMenuTitle(_ s: String) -> String {
+        var t = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while t.hasSuffix("…") || t.hasSuffix(".") { t.removeLast() }
+        return t.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Items one level below a menu bar, menu bar item or menu item (through its submenu).
+    private static func menuChildren(_ element: AXUIElement) -> [AXUIElement] {
+        let role = axAttr(element, kAXRoleAttribute) as? String ?? ""
+        let kids = axAttr(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+        if role == "AXMenuBar" || role == "AXMenu" { return kids }
+        return kids.first.map { axAttr($0, kAXChildrenAttribute) as? [AXUIElement] ?? [] } ?? []
+    }
+
+    /// Finds a menu item by path ("Product > Build", "Editor > Canvas > Refresh Canvas").
+    static func menuItem(pid: pid_t, path: String) throws -> (item: AXUIElement, titles: [String]) {
+        let parts = path.split(separator: ">").map { String($0) }.filter { !normalizedMenuTitle($0).isEmpty }
+        guard parts.count >= 2 else {
+            throw MirrorUseError.invalidArgument("A menu path needs a menu and an item, e.g. \"Product > Build\".")
+        }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 1.0)
+        guard let barRef = axAttr(app, kAXMenuBarAttribute), CFGetTypeID(barRef) == AXUIElementGetTypeID() else {
+            throw MirrorUseError.inputFailed("This app has no menu bar Accessibility can read.")
+        }
+        var current = barRef as! AXUIElement // swiftlint:disable:this force_cast
+        var titles: [String] = []
+        for part in parts {
+            let items = menuChildren(current)
+            let want = normalizedMenuTitle(part)
+            guard let hit = items.first(where: { normalizedMenuTitle(axAttr($0, kAXTitleAttribute) as? String ?? "") == want }) else {
+                let names = items.compactMap { axAttr($0, kAXTitleAttribute) as? String }.filter { !$0.isEmpty }
+                let place = titles.isEmpty ? "" : " under \"\(titles.joined(separator: " > "))\""
+                throw MirrorUseError.invalidArgument(
+                    "No menu item \"\(part.trimmingCharacters(in: .whitespaces))\"\(place). " + (names.isEmpty
+                        ? "That menu is empty from the background: the app fills it only when it is opened on screen. Use a button in the window instead."
+                        : "Available: " + names.prefix(40).joined(separator: ", "))
+                )
+            }
+            current = hit
+            titles.append(axAttr(hit, kAXTitleAttribute) as? String ?? part)
+        }
+        return (current, titles)
+    }
+
+    /// The menu item whose keyboard shortcut is `combo` (e.g. Cmd+B -> Product > Build), if any.
+    static func menuItem(pid: pid_t, shortcut combo: KeyCombo) -> (item: AXUIElement, titles: [String])? {
+        guard combo.flags.contains(.maskCommand) || combo.flags.contains(.maskControl),
+              let char = keyCharacter(for: combo.keyCode)?.uppercased() else { return nil }
+        var wantMods = 0
+        if combo.flags.contains(.maskShift) { wantMods |= 1 }
+        if combo.flags.contains(.maskAlternate) { wantMods |= 2 }
+        if combo.flags.contains(.maskControl) { wantMods |= 4 }
+        if !combo.flags.contains(.maskCommand) { wantMods |= 8 }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 1.0)
+        guard let barRef = axAttr(app, kAXMenuBarAttribute), CFGetTypeID(barRef) == AXUIElementGetTypeID() else { return nil }
+        var stack: [(AXUIElement, [String], Int)] = [(barRef as! AXUIElement, [], 0)] // swiftlint:disable:this force_cast
+        let deadline = Date().addingTimeInterval(1.0)
+        while let (el, path, depth) = stack.popLast(), Date() < deadline {
+            for child in menuChildren(el) {
+                let title = axAttr(child, kAXTitleAttribute) as? String ?? ""
+                if depth > 0, let c = axAttr(child, "AXMenuItemCmdChar") as? String, c.uppercased() == char,
+                   ((axAttr(child, "AXMenuItemCmdModifiers") as? NSNumber)?.intValue ?? 0) == wantMods {
+                    return (child, path + [title])
+                }
+                if depth < 3, !title.isEmpty { stack.append((child, path + [title], depth + 1)) }
+            }
+        }
+        return nil
+    }
+
+    private static func keyCharacter(for keyCode: CGKeyCode) -> String? {
+        keyCodeMap.first { $0.value == keyCode && $0.key.count == 1 }?.key
+    }
+
+    /// Presses a menu item on behalf of one window. Menu commands act on the app's main window, so
+    /// when the app has several (Xcode projects) and another one is main, this window is made main for
+    /// the press and the previous one restored afterwards; the app stays in the background. Refused
+    /// while the person is using the app in front, since that would switch the window they are in.
+    /// Presses a menu item by path ("Product > Build") for `window`. The app is made to treat the
+    /// window as its active one first: menus read while it is inactive validate (and cache) items as
+    /// disabled, so the lookup happens only afterwards.
+    public static func pressMenu(window: MirrorWindowInfo, path: String) throws -> ActionReceipt {
+        try withMainWindow(window) {
+            usleep(60_000)
+            let found = try menuItem(pid: window.pid, path: path)
+            return try pressFoundMenuItem(found.item, titles: found.titles, window: window, via: "")
+        }
+    }
+
+    /// A key for a Mac app: a shortcut that belongs to a menu item (Cmd+B -> Product > Build) presses
+    /// that item for `window`; any other key is posted while `window` is the app's active window.
+    public static func pressKeyInMacApp(window: MirrorWindowInfo, request: KeyRequest) throws -> ActionReceipt {
+        try withMainWindow(window) {
+            usleep(60_000)
+            if let combo = try? parseKeySpec(request.key), let found = menuItem(pid: window.pid, shortcut: combo) {
+                return try pressFoundMenuItem(found.item, titles: found.titles, window: window, via: "shortcut \(request.key)")
+            }
+            return try pressKey(window: window, request: request, hardwareEvents: true)
+        }
+    }
+
+    private static func pressFoundMenuItem(_ item: AXUIElement, titles: [String], window: MirrorWindowInfo, via: String) throws -> ActionReceipt {
+        if ProcessInfo.processInfo.environment["MIRROR_USE_MENU_DEBUG"] != nil {
+            fputs("[menu] main=\(AccessibilitySnapshot.mainWindowID(pid: window.pid).map(String.init) ?? "nil") target=\(window.windowID) "
+                  + "enabled=\(String(describing: axAttr(item, kAXEnabledAttribute)))\n", stderr)
+        }
+        if let enabled = axAttr(item, kAXEnabledAttribute) as? Bool, !enabled {
+            throw MirrorUseError.inputFailed("Menu item \"\(titles.joined(separator: " > "))\" is disabled for this window right now.")
+        }
+        return try withGuard(
+            action: "menu",
+            detail: "\(titles.joined(separator: " > ")) window=\"\(window.title)\"" + (via.isEmpty ? "" : " (\(via))"),
+            deliveryMethod: "AXMenu(AXPress)"
+        ) {
+            guard AXUIElementPerformAction(item, kAXPressAction as CFString) == .success else {
+                throw MirrorUseError.inputFailed("Pressing \"\(titles.joined(separator: " > "))\" failed.")
+            }
+        }
+    }
+
+    /// Fails when another window of the app shows a modal dialog: the app would swallow the command.
+    static func refuseIfBlockedByDialog(_ window: MirrorWindowInfo) throws {
+        if let dialog = AccessibilitySnapshot.blockingDialog(for: window) {
+            throw MirrorUseError.inputFailed(
+                "\(window.appName) is showing a dialog that blocks commands in its other windows (window \(dialog.windowID)): \"\(dialog.text)\". "
+                    + "It may belong to someone else's work: ask the person before answering it."
+            )
+        }
+    }
+
+    /// Whether the person is working in this app right now: it is frontmost, or one of its helper
+    /// processes is (Xcode's open/save panels run as "Xcode Service").
+    static func appIsInUse(_ window: MirrorWindowInfo) -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return false }
+        if front.processIdentifier == window.pid { return true }
+        let name = front.localizedName ?? ""
+        return !window.appName.isEmpty && name.range(of: window.appName, options: .caseInsensitive) != nil
+    }
+
+    /// Tells a background app it was activated or deactivated (its own AppKit state only; the window
+    /// server and the frontmost app are untouched), so it has a key window for menu commands and keys.
+    static func postAppKitActivation(pid: pid_t, activated: Bool) {
+        let subtype = activated ? NSEvent.EventSubtype.applicationActivated : NSEvent.EventSubtype.applicationDeactivated
+        guard let event = NSEvent.otherEvent(
+            with: .appKitDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: 0, context: nil, subtype: Int16(subtype.rawValue), data1: 0, data2: 0
+        )?.cgEvent else { return }
+        event.setIntegerValueField(fieldTargetUnixPID, value: Int64(pid))
+        event.postToPid(pid)
+        usleep(50_000)
+    }
+
+    /// Really brings the app forward with this window as its active one for `body` (some commands,
+    /// like Xcode's Build and Run, only run while the app is in front), then gives the previous app
+    /// and the app's previous main window back. Waits for a pause in the person's typing and mouse
+    /// first; the takeover lasts a few hundred milliseconds. Returns whether focus went back.
+    public static func withForegroundWindow<T>(_ window: MirrorWindowInfo, _ body: () throws -> T) throws -> (value: T, restored: Bool) {
+        let app = AXUIElementCreateApplication(window.pid)
+        try refuseIfBlockedByDialog(window)
+        let windowCount = (axAttr(app, kAXWindowsAttribute) as? [AXUIElement])?.count ?? 0
+        let otherIsMain = windowCount > 1 && AccessibilitySnapshot.mainWindowID(pid: window.pid) != window.windowID
+        if appIsInUse(window) {
+            if otherIsMain {
+                throw MirrorUseError.inputFailed(
+                    "\(window.appName) is in front and another of its windows is active; bringing this one forward would switch "
+                        + "the window the person is using. Ask the person."
+                )
+            }
+            return (try body(), true) // already in front with this window
+        }
+        guard let target = AccessibilitySnapshot.windowElement(for: window) else {
+            throw MirrorUseError.inputFailed("Could not find this window through Accessibility.")
+        }
+        waitForHumanInputLull()
+        let prevApp = NSWorkspace.shared.frontmostApplication
+        var previousMain: AXUIElement?
+        if otherIsMain, let main = axAttr(app, kAXMainWindowAttribute), CFGetTypeID(main) == AXUIElementGetTypeID() {
+            previousMain = (main as! AXUIElement) // swiftlint:disable:this force_cast
+        }
+        func isFront() -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid }
+        func giveBack() -> Bool {
+            if let previousMain {
+                AXUIElementSetAttributeValue(previousMain, kAXMainAttribute as CFString, kCFBooleanTrue)
+            }
+            guard let prev = prevApp, prev.processIdentifier != window.pid else { return true }
+            func prevFront() -> Bool { NSWorkspace.shared.frontmostApplication?.processIdentifier == prev.processIdentifier }
+            prev.activate(options: [])
+            var waited = 0
+            while !prevFront() && waited < 10 { usleep(15_000); waited += 1 }
+            if !prevFront() {
+                AXUIElementSetAttributeValue(AXUIElementCreateApplication(prev.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+                waited = 0
+                while !prevFront() && waited < 20 { usleep(15_000); waited += 1 }
+            }
+            return prevFront()
+        }
+
+        AXUIElementSetAttributeValue(target, kAXMainAttribute as CFString, kCFBooleanTrue)
+        NSRunningApplication(processIdentifier: window.pid)?.activate(options: [])
+        var waited = 0
+        while !isFront() && waited < 12 { usleep(15_000); waited += 1 }
+        if !isFront() {
+            AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            waited = 0
+            while !isFront() && waited < 20 { usleep(15_000); waited += 1 }
+        }
+        AXUIElementSetAttributeValue(target, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        usleep(80_000)
+        guard isFront(), AccessibilitySnapshot.mainWindowID(pid: window.pid) == window.windowID || windowCount <= 1 else {
+            let restored = giveBack()
+            throw MirrorUseError.inputFailed(
+                "Could not bring \(window.appName) forward with this window (another app kept focus)" + (restored ? "." : "; focus may not be back where it was.")
+            )
+        }
+        let value: T
+        do {
+            value = try body()
+        } catch {
+            usleep(150_000)
+            _ = giveBack()
+            throw error
+        }
+        usleep(250_000) // let the command start before handing focus back
+        return (value, giveBack())
+    }
+
+    private static func foregroundReceipt(_ r: ActionReceipt, restored: Bool) -> ActionReceipt {
+        let base = ActionReceipt(
+            ok: r.ok, action: r.action, detail: r.detail, focusStolen: !restored, cursorMoved: r.cursorMoved,
+            frontmostAppBefore: r.frontmostAppBefore, frontmostAppAfter: WindowLocator.frontmostAppName(),
+            deliveryMethod: r.deliveryMethod + "+briefForeground", matchedItem: r.matchedItem
+        )
+        return restored ? base : base.with(warning: "Focus did not go back to the person's app after the brief takeover.")
+    }
+
+    /// `pressMenu` / `pressKeyInMacApp` with the app briefly in front.
+    public static func pressMenuInForeground(window: MirrorWindowInfo, path: String) throws -> ActionReceipt {
+        let (r, restored) = try withForegroundWindow(window) {
+            usleep(60_000)
+            let found = try menuItem(pid: window.pid, path: path)
+            return try pressFoundMenuItem(found.item, titles: found.titles, window: window, via: "")
+        }
+        return foregroundReceipt(r, restored: restored)
+    }
+
+    public static func pressKeyInMacAppForeground(window: MirrorWindowInfo, request: KeyRequest) throws -> ActionReceipt {
+        let (r, restored) = try withForegroundWindow(window) {
+            usleep(60_000)
+            if let combo = try? parseKeySpec(request.key), let found = menuItem(pid: window.pid, shortcut: combo) {
+                return try pressFoundMenuItem(found.item, titles: found.titles, window: window, via: "shortcut \(request.key)")
+            }
+            return try pressKey(window: window, request: request, hardwareEvents: true)
+        }
+        return foregroundReceipt(r, restored: restored)
+    }
+
+    public static func inForeground(window: MirrorWindowInfo, _ body: () throws -> ActionReceipt) throws -> ActionReceipt {
+        let (r, restored) = try withForegroundWindow(window, body)
+        return foregroundReceipt(r, restored: restored)
+    }
+
+    /// Menu commands and keys go to an app's key / main window. For a background app this window is
+    /// made its active one for `body` (an AppKit activation event plus AXMain / AXFocused), and the
+    /// previous main window and inactive state are restored afterwards; the frontmost app never
+    /// changes. Refused while the person is using the app in front with another of its windows,
+    /// since that would switch the window they are in.
+    public static func withMainWindow<T>(
+        _ window: MirrorWindowInfo,
+        refuseWhileInUse: Bool = true,
+        restoreDelayUs: UInt32 = 400_000,
+        _ body: () throws -> T
+    ) throws -> T {
+        let app = AXUIElementCreateApplication(window.pid)
+        try refuseIfBlockedByDialog(window)
+        let windowCount = (axAttr(app, kAXWindowsAttribute) as? [AXUIElement])?.count ?? 0
+        let otherIsMain = windowCount > 1 && AccessibilitySnapshot.mainWindowID(pid: window.pid) != window.windowID
+        if appIsInUse(window) {
+            // The app is really active (the person is in it): it processes the action as it is.
+            if otherIsMain, refuseWhileInUse {
+                throw MirrorUseError.inputFailed(
+                    "\(window.appName) is in front and another of its windows is active; a menu command or key now would act on "
+                        + "the window the person is using. Use a button in this window, or ask the person."
+                )
+            }
+            return try body() // already the app's active window
+        }
+        guard let target = AccessibilitySnapshot.windowElement(for: window) else {
+            throw MirrorUseError.inputFailed("Could not find this window through Accessibility.")
+        }
+        var previousMain: AXUIElement?
+        if otherIsMain, let main = axAttr(app, kAXMainWindowAttribute), CFGetTypeID(main) == AXUIElementGetTypeID() {
+            previousMain = (main as! AXUIElement) // swiftlint:disable:this force_cast
+        }
+        postAppKitActivation(pid: window.pid, activated: true)
+        AXUIElementSetAttributeValue(target, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        defer {
+            usleep(restoreDelayUs) // let the command pick up this window before handing things back
+            if let previousMain {
+                AXUIElementSetAttributeValue(previousMain, kAXMainAttribute as CFString, kCFBooleanTrue)
+                AXUIElementSetAttributeValue(previousMain, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            }
+            postAppKitActivation(pid: window.pid, activated: false)
+        }
+        if windowCount > 1 {
+            var waited = 0
+            while AccessibilitySnapshot.mainWindowID(pid: window.pid) != window.windowID && waited < 20 {
+                usleep(15_000); waited += 1
+            }
+            guard AccessibilitySnapshot.mainWindowID(pid: window.pid) == window.windowID else {
+                throw MirrorUseError.inputFailed("Could not make \"\(window.title)\" the active window.")
+            }
+        }
+        // Edit commands (Select All, Copy, Undo) need a focused text view in the window; give it the
+        // window's own text field or editor when nothing in it has focus.
+        let focusedHere = AccessibilityText.focusedElement(pid: window.pid).map { AccessibilitySnapshot.belongs($0, to: window) } ?? false
+        if !focusedHere, let field = AccessibilityText.typingTarget(in: window) {
+            AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            usleep(30_000)
+        }
+        return try body()
+    }
+
     public static func pressMenuItem(pid: pid_t, menuName: String, itemName: String) -> Bool {
         let app = AXUIElementCreateApplication(pid)
         var mbRef: CFTypeRef?
@@ -775,12 +1110,17 @@ public enum BackgroundInput {
             text.removeLast()
             pressEnter = true
         }
-        let field = element ?? AccessibilityText.focusedElement(pid: window.pid)
+        let field = element ?? AccessibilityText.typingTarget(in: window)
         guard let field else {
             throw MirrorUseError.inputFailed(
-                "No focused text field found in \(window.appName). Use fill with a target (@ref, text=..., or x/y) on the input box."
+                "No focused text field found in this \(window.appName) window. Use fill with a target (@ref, text=..., or x/y) on the input box."
             )
         }
+        // Hardware-style keys (the fallback, and Return) go to the app's active window; with several
+        // windows they must not land in another one.
+        let app = AXUIElementCreateApplication(window.pid)
+        let otherWindowActive = ((axAttr(app, kAXWindowsAttribute) as? [AXUIElement])?.count ?? 0) > 1
+            && AccessibilitySnapshot.mainWindowID(pid: window.pid) != window.windowID
         var method = "AXValue"
         let receipt = try withGuard(
             action: "type",
@@ -790,6 +1130,11 @@ public enum BackgroundInput {
             do {
                 try AccessibilityText.write(text, to: field, replace: request.clearFirst)
             } catch {
+                if otherWindowActive {
+                    throw MirrorUseError.inputFailed(
+                        "\(window.appName) did not accept the text through Accessibility, and typing keys would reach its other, active window. \(error.localizedDescription)"
+                    )
+                }
                 method = "hardwareKeys"
                 if request.clearFirst {
                     AccessibilityText.selectAll(in: field)
@@ -805,7 +1150,11 @@ public enum BackgroundInput {
             }
             if pressEnter {
                 usleep(60_000)
-                postHardwareKey(pid: window.pid, keyCode: 36, flags: [])
+                if otherWindowActive {
+                    try withMainWindow(window) { postHardwareKey(pid: window.pid, keyCode: 36, flags: []) }
+                } else {
+                    postHardwareKey(pid: window.pid, keyCode: 36, flags: [])
+                }
             }
         }
         return ActionReceipt(

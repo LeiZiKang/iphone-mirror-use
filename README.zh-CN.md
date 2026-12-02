@@ -35,7 +35,7 @@
   - 通过 `mirror_fill`、`mirror_batch` 和基于 32×64 帧差指纹的自适应动画等待（`settle: true` / `mirror_wait`），把多步操作合并进 **单次工具调用**。
 - **可扩展多应用注册表（`~/.config/iphone-mirror-use/apps.json`）**：
   - 默认控制 **iPhone Mirroring**，同时支持用户在 `apps.json` 里自由添加任意 **Apple Silicon Mac 版 iOS App（如 BOSS直聘、猎聘、脉脉、智联招聘等）** 或其他 macOS App（参考 [`apps.example.json`](./apps.example.json)）。
-  - 既是插件式多应用路由（所有 17 个 MCP 工具与 CLI 命令均支持 `app` / `--app` 参数），也是一层显式安全白名单——Agent 只能操作你放进 `apps.json` 的 App。
+  - 既是插件式多应用路由（所有 18 个 MCP 工具与 CLI 命令均支持 `app` / `--app` 参数（多窗口的 Mac App 还可加 `window` / `--window`）），也是一层显式安全白名单——Agent 只能操作你放进 `apps.json` 的 App。
   - 每个 App 拥有独立的 `@1..@N` 快照引用表；Mac 版 iOS App 自动走 **100% 后台 `AXScroll`**（`AXScrollDownByPage` / `AXScrollUpByPage`），连滚动都完全不抢焦点、不动鼠标。
 - **新增 App 不用发版**：Agent 能操作哪些 App 是配置数据，不是代码。运行 `mirror-use app discover` 列出正在运行的窗口，再用 `mirror-use app add <id> --name "<名字>" --bundle <Bundle ID> --kind ios_on_mac|macos_app` 加入（Agent 也可以调用 `mirror_apps`）。点击、输入、滚动对任何 Mac 或 Mac 上的 iOS App 通用；某个 App 的经验写进经验包即可。
 - **Metal GPU 实时状态浮层 + 菜单栏急停开关（`MirrorUse.app`）**：
@@ -124,6 +124,14 @@ Gemini CLI（`~/.gemini/settings.json`）、Antigravity、Claude Desktop、Curso
 
 ---
 
+## 多个 Agent 同时操作，以及多窗口的 App
+
+- **Agent 可以并行。** 每个 Agent 可以同时操作自己的 App 或窗口（一个在 BOSS直聘，一个在某个 Xcode 项目，一个在 iPhone 上）。同一个窗口的请求排队执行，不同窗口的读屏互不等待。同一个 Mac App 里的操作一次一个，因为操作时会短暂把目标窗口设为该 App 的活动窗口。
+- **指定窗口**：Mac App 有多个窗口时（Xcode 项目、文档），命令行用 `--window <标题的一部分或窗口 id>`，MCP 工具用 `window` 参数。`mirror-use --app xcode status` 会列出所有窗口；不指定时用该 App 的主窗口。每个窗口有自己的 `@编号`。
+- **Mac App 通过辅助功能读屏**：文字准确、几十毫秒完成，控件带角色标注，代码编辑器的可见行标为 `<line N>`（真实源码行号）。加 `--ocr`（MCP 用 `ocr: true`）会再跑文字识别，用来读辅助功能看不到的画布和预览。
+- **菜单命令**：`mirror-use --app xcode --window MyApp menu "View > Navigators > Find"` 针对这个窗口按下菜单项，而不是当前活动的窗口；路径写错时会列出可选项。属于菜单快捷键的按键（如 `cmd+a`）也会这样按对应的菜单项。
+- **限制。** 如果用户正在前台使用这个 App 的另一个窗口，菜单命令和按键会被拒绝，不会切走用户的窗口。有些命令只在 App 真正位于前台时执行，比如 Xcode 的 Build、Run、Test：加 `--foreground`（MCP 用 `foreground: true`），会等用户停手后把 App 短暂调到前台，再把焦点还给用户的 App。不加时这类命令不会执行，`--settle` 会给出 `WARNING:`。如果这个 App 的其他窗口正弹着模态对话框（如 Xcode 的“文件已在磁盘上被修改”），命令会被拒绝并附上对话框文字；`status` 会把它标为 `isModal`。构建最可靠的方式仍是 `xcodebuild`。
+
 ## 怎么看结果
 
 - **读屏（snapshot）** 列出文字及其编号（`@5`）和位置。Mac App 里还会列出辅助功能控件，标为 `<button>`、`<tab>`、`<input>`，包括文字识别读不到的图标按钮和浅色占位文字；没有名字的图标按钮显示为 `"icon" <button>`（比如返回箭头）。被列表边缘或底栏挡掉一半的行会被去掉，深色页面也能读。
@@ -153,6 +161,8 @@ Agent 不用重连：后台 App 和所有已连接的 MCP 服务会自己切到�
 | iPhone 镜像显示 `state=in_use` | 把 iPhone 锁屏；手机在使用时镜像会暂停。 |
 | `App '<id>' is not running` | 打开那个 App（可以留在后台），或用 `mirror-use app list` 核对 id。 |
 | iPhone `scroll` 报错 "could not be brought to the front" | 其他 App（常见是全屏游戏）占着焦点。改为点击屏幕上能看到的内容，或退出全屏后重试。 |
+| 菜单命令或按键报错 "is in front and another of its windows is active" | 用户正在用这个 App 的另一个窗口；稍后再试，或点 Agent 自己窗口里的按钮。 |
+| Xcode 的 Build / Run 没反应（`--settle` 后有 `WARNING:`） | Xcode 只在前台时执行这些命令：加 `--foreground`。如果报错 "is showing a dialog"，需要先有人处理那个对话框。 |
 | 菜单栏里看不到 MirrorUse | 菜单栏放不下时 macOS 会隐藏图标。在 MirrorUse 窗口里改为显示在 **Dock**。 |
 | Agent 好像在用旧代码 | 对比 `mirror-use --version` 和 `git log -1`，重新运行 `./scripts/build-app.sh`。 |
 
@@ -184,6 +194,11 @@ mirror-use batch --json '{
   ],
   "observe": "snapshot"
 }'
+
+# 多窗口的 Mac App：列出窗口、读其中一个、用它的菜单
+mirror-use --app xcode status
+mirror-use --app xcode --window MyApp snapshot
+mirror-use --app xcode --window MyApp menu "View > Navigators > Find"
 
 # 看完整 JSON 而不是精简回执
 mirror-use click @4 --observe snapshot --json

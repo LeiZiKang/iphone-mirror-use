@@ -138,6 +138,7 @@ struct MirrorUseCLIApp {
         var direct = false
         var socketPath = SocketTransport.defaultSocketPath
         var appTarget: String? = nil
+        var windowTarget: String? = nil
 
         // Extract global flags (--direct, --socket <path>, --app <id|alias>) anywhere in argv
         var args: [String] = []
@@ -153,11 +154,16 @@ struct MirrorUseCLIApp {
             } else if (a == "--app" || a == "-a"), i + 1 < rawArgs.count {
                 appTarget = rawArgs[i + 1]
                 i += 2
+            } else if a == "--window", i + 1 < rawArgs.count {
+                windowTarget = rawArgs[i + 1]
+                i += 2
             } else {
                 args.append(a)
                 i += 1
             }
         }
+
+        if let windowTarget, !windowTarget.isEmpty { appTarget = "\(appTarget ?? "")@\(windowTarget)" }
 
         // Double-clicking MirrorUse.app (no arguments) starts the daemon and opens its window.
         let launchedByPerson = args.isEmpty && Bundle.main.bundlePath.hasSuffix(".app")
@@ -395,7 +401,7 @@ struct MirrorUseCLIApp {
                 outPath: flagValue(args, "--with-screenshot") ?? flagValue(args, "--out"),
                 includeBase64: hasFlag(args, "--base64")
             )
-            let data = try await executor.call(method: "snapshot", params: opts)
+            let data = try await executor.call(method: "snapshot", params: { var o = opts; o.ocr = hasFlag(args, "--ocr") ? true : nil; return o }())
             if hasFlag(args, "--json") {
                 printPrettyData(data)
             } else {
@@ -464,7 +470,9 @@ struct MirrorUseCLIApp {
                 settle: hasFlag(args, "--settle"),
                 observe: parseObserveFlag(args)
             )
-            let data = try await executor.call(method: "click", params: req)
+            var fgReq = req
+            if hasFlag(args, "--foreground") { fgReq.foreground = true }
+            let data = try await executor.call(method: "click", params: fgReq)
             printPrettyData(data)
 
         case "fill":
@@ -524,7 +532,21 @@ struct MirrorUseCLIApp {
                 settle: hasFlag(args, "--settle"),
                 observe: parseObserveFlag(args)
             )
-            let data = try await executor.call(method: "key", params: req)
+            var fgReq = req
+            if hasFlag(args, "--foreground") { fgReq.foreground = true }
+            let data = try await executor.call(method: "key", params: fgReq)
+            printPrettyData(data)
+
+        case "menu":
+            let pos = positionalArgs(args)
+            guard let path = flagValue(args, "--path") ?? (pos.isEmpty ? nil : pos.joined(separator: " ")) else {
+                throw MirrorUseError.invalidArgument("Usage: mirror-use --app <mac app> [--window <title>] menu \"Product > Build\"")
+            }
+            let req = MenuRequest(app: appTarget, path: path, waitAfterMs: intFlag(args, "--wait-ms"),
+                                  settle: hasFlag(args, "--settle"), observe: parseObserveFlag(args))
+            var fgReq = req
+            if hasFlag(args, "--foreground") { fgReq.foreground = true }
+            let data = try await executor.call(method: "menu", params: fgReq)
             printPrettyData(data)
 
         case "scroll":
@@ -721,7 +743,7 @@ struct MirrorUseCLIApp {
         "--char-delay-ms", "--repeat", "--dir", "--delta", "--dx", "--dy",
         "--steps", "--step-delay-ms", "--duration-ms", "--timeout-ms", "--poll-ms",
         "--stable-ms", "--threshold", "--json", "--with-screenshot", "--param", "--hint", "--file",
-        "--name", "--bundle", "--kind", "--scroll", "--alias", "--pack",
+        "--name", "--bundle", "--kind", "--scroll", "--alias", "--pack", "--path",
     ]
 
     private static func hasFlag(_ args: [String], _ flag: String) -> Bool {
@@ -828,11 +850,15 @@ struct MirrorUseCLIApp {
           mirror-use doctor                             Check MirrorUse.app daemon, permissions, and iPhone Mirroring state
           mirror-use status                             JSON window info, permissions, and screen state
           mirror-use snapshot [--with-screenshot path]  Fast text-first @1..@N snapshot (optional Set-of-Mark image)
+                                                        Mac apps read from Accessibility; --ocr adds text recognition
           mirror-use screenshot --out path [options]    Silent background screenshot (--crop, --grid, --annotate, --scale)
           mirror-use click <@ref|text=...|x y>          Background tap / long-press (--hold-ms 600); Mac apps: Accessibility press
           mirror-use fill --target @ref --text "..."    Atomic click + clear (--clear) + type + Enter (--enter) + observe
           mirror-use type "<text>" [--enter] [--clear]  Background Unicode typing (ASCII, Chinese, emoji; zero clipboard)
-          mirror-use key <home|app_switcher|spotlight|return|delete|cmd+a>
+          mirror-use key <home|app_switcher|spotlight|return|delete|cmd+a>  (Mac apps: menu shortcuts press the menu item)
+          mirror-use menu "Product > Build"             Mac apps: press a menu item for the target window
+                                                        --foreground (click/key/menu): bring the app forward
+                                                        briefly, for commands that only run in front
           mirror-use scroll <up|down|left|right> [--steps 6] [--delta 40]  (iPhone: errors if the window can't come forward)
           mirror-use swipe <x1> <y1> <x2> <y2> [--duration-ms 320]
           mirror-use ocr [--query "..."]                Apple Vision OCR with logical bounding boxes
@@ -855,6 +881,7 @@ struct MirrorUseCLIApp {
 
         Global options:
           --app, -a <id>      Target app ID or alias from apps.json (default: iphone-mirroring)
+          --window <title>    Mac apps with several windows (Xcode): part of the window title, or its id
           --direct            Run in-process instead of via MirrorUse.app Unix-socket daemon
           --socket <path>     Custom Unix socket path (default /tmp/iphone-mirror-use-<uid>.sock)
           --json              Print the full JSON receipt instead of the short receipt + screen text

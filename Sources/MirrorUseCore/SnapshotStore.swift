@@ -50,6 +50,9 @@ public struct SnapshotOptions: Codable, Sendable {
     public var quality: Double
     public var outPath: String?
     public var includeBase64: Bool
+    /// Mac apps are read from Accessibility; true also runs text recognition on the image and merges
+    /// it (canvases, previews and other content Accessibility can't see).
+    public var ocr: Bool?
 
     public init(
         app: String? = nil,

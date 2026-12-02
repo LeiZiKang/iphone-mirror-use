@@ -14,7 +14,9 @@ enum Timing {
     }
 }
 
-public actor MirrorEngine {
+/// Not an actor: requests for different windows run at the same time (see `LaneGate`); the only
+/// shared state, the snapshot caches below, is guarded by `stateLock`.
+public final class MirrorEngine: @unchecked Sendable {
     public static let shared = MirrorEngine()
     /// Set by the daemon app so `mirror-use window` can bring up its window.
     nonisolated(unsafe) public static var showWindowHandler: (@Sendable () -> Void)?
@@ -24,6 +26,7 @@ public actor MirrorEngine {
     /// Low-res fingerprint of the frame each app's latest snapshot was read from, to tell whether
     /// cached @refs / text= positions still describe what is on screen.
     private var snapshotFingerprints: [String: FrameDiff.Fingerprint] = [:]
+    private let stateLock = NSLock()
 
     public init(modeName: String = "daemon", activitySink: (any ActivitySink)? = nil) {
         self.modeName = modeName
@@ -70,6 +73,7 @@ public actor MirrorEngine {
     }
 
     private func store(for appId: String) -> SnapshotStore {
+        stateLock.lock(); defer { stateLock.unlock() }
         if let existing = snapshotStores[appId] {
             return existing
         }
@@ -79,13 +83,100 @@ public actor MirrorEngine {
     }
 
     private func saveStore(_ store: SnapshotStore) {
+        stateLock.lock(); defer { stateLock.unlock() }
         snapshotStores[store.appId] = store
     }
 
+    private func fingerprint(for appId: String) -> FrameDiff.Fingerprint? {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return snapshotFingerprints[appId]
+    }
+
+    /// Mac app windows: a signature of their Accessibility text taken before an action, so settle can
+    /// tell that the app reacted even when few pixels change (a sidebar in a large Xcode window).
+    private var axSignatures: [UInt32: Int] = [:]
+
+    private static func axSignature(_ window: MirrorWindowInfo) -> Int {
+        var hasher = Hasher()
+        for item in AccessibilitySnapshot.readItems(in: window, budget: 0.5) {
+            hasher.combine(item.text)
+            hasher.combine(Int(item.box.y / 4))
+        }
+        return hasher.finalize()
+    }
+
+    private func isMacApp(_ window: MirrorWindowInfo) -> Bool {
+        AppRegistry.load().apps.first { $0.id == window.appId }?.kind == .macosApp
+    }
+
+    /// State before an action, for settle: the frame fingerprint, plus the Accessibility signature for
+    /// Mac apps.
+    private func captureBefore(_ win: MirrorWindowInfo) async -> FrameDiff.Fingerprint? {
+        if isMacApp(win) {
+            let sig = Self.axSignature(win)
+            stateLock.lock(); axSignatures[win.windowID] = sig; stateLock.unlock()
+        }
+        return try? await ScreenCapturer.captureFingerprint(window: win)
+    }
+
+    /// Mac apps: waits until the Accessibility text differs from before the action and then holds
+    /// still for ~300 ms (Xcode updates its tree a moment after drawing). Falls back to pixels for
+    /// content Accessibility can't see. Returns whether anything changed.
+    private func waitUntilSettledMacApp(window: MirrorWindowInfo, before: Int, baseline: FrameDiff.Fingerprint, timeoutMs: Int) async -> Bool {
+        let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(timeoutMs) * 1_000_000
+        var last = before
+        var changedAt: UInt64?
+        while DispatchTime.now().uptimeNanoseconds < deadline {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            let sig = Self.axSignature(window)
+            let now = DispatchTime.now().uptimeNanoseconds
+            if sig != last { last = sig; changedAt = sig != before ? now : nil; continue }
+            if let at = changedAt, now - at >= 300_000_000 { return true }
+        }
+        if changedAt != nil { return true }
+        if let now = try? await ScreenCapturer.captureFingerprint(window: window) { return now.difference(from: baseline) >= 0.012 }
+        return false
+    }
+
+    private func setFingerprint(_ fp: FrameDiff.Fingerprint, for appId: String) {
+        stateLock.lock(); defer { stateLock.unlock() }
+        snapshotFingerprints[appId] = fp
+    }
+
+    /// Resolves `app` (optionally `"app@window"`) to its config and window. For Mac apps, which can
+    /// have several windows, the returned config's `id` names the window too ("xcode@33394"), so each
+    /// window keeps its own @refs.
     private func resolveTarget(_ app: String?) throws -> (target: AppTargetConfig, window: MirrorWindowInfo) {
-        let target = try AppRegistry.resolve(app)
-        let win = try WindowLocator.locateWindow(for: target)
+        let (appPart, selector) = WindowLocator.splitWindowSelector(app)
+        var target = try AppRegistry.resolve(appPart)
+        let win = try WindowLocator.locateWindow(for: target, window: selector)
+        if target.kind == .macosApp || selector != nil {
+            target.id = "\(target.id)@\(win.windowID)"
+        }
         return (target, win)
+    }
+
+    /// Lane keys for a request: its window, plus the whole app for commands that act through the
+    /// app's main window (menus and keys in a Mac app with several windows).
+    private func laneKeys(method: String, paramsJSON: Data?) -> [String] {
+        let laned: Set<String> = ["snapshot", "screenshot", "ocr", "click", "fill", "swipe", "scroll", "type", "key",
+                                  "click_text", "wait_text", "wait_change", "batch", "pack_run", "menu"]
+        guard laned.contains(method) else { return [] }
+        let params = paramsJSON.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        guard let (target, win) = try? resolveTarget(params?["app"] as? String) else { return [] }
+        var keys = ["window:\(win.pid):\(win.windowID)"]
+        // Mac app actions briefly make their window the app's active one: one at a time per app.
+        // Reads stay per window, so agents in different windows still read in parallel.
+        if target.kind == .macosApp, ["menu", "key", "click", "fill", "type", "swipe", "scroll", "click_text", "batch", "pack_run"].contains(method) {
+            keys.append("app:\(win.pid)")
+        }
+        // Anything that really takes the front (a brief foreground command, an iPhone scroll) runs
+        // one at a time across all apps.
+        let wantsFront = params?["foreground"] as? Bool == true
+            || ((params?["actions"] as? [[String: Any]])?.contains { $0["foreground"] as? Bool == true } ?? false)
+            || (method == "scroll" && target.kind == .iphoneMirroring)
+        if wantsFront { keys.append("foreground") }
+        return keys
     }
 
     // MARK: - App Registry Commands
@@ -115,9 +206,10 @@ public actor MirrorEngine {
 
     public func status(app: String? = nil, checkScreenState: Bool = true) async -> StatusResponse {
         let perms = WindowLocator.permissions()
-        let target: AppTargetConfig
+        let (appPart, selector) = WindowLocator.splitWindowSelector(app)
+        var target: AppTargetConfig
         do {
-            target = try AppRegistry.resolve(app)
+            target = try AppRegistry.resolve(appPart)
         } catch {
             return StatusResponse(
                 mode: modeName,
@@ -149,20 +241,28 @@ public actor MirrorEngine {
             )
         }
 
-        guard let win = try? WindowLocator.locateWindow(for: target) else {
-            return StatusResponse(
+        let windows = target.kind == .macosApp ? try? WindowLocator.listWindows(for: target) : nil
+        let win: MirrorWindowInfo
+        do {
+            win = try WindowLocator.locateWindow(for: target, window: selector)
+        } catch {
+            var res = StatusResponse(
                 mode: modeName,
                 appId: target.id,
                 appName: target.name,
                 running: true,
                 screenState: .windowNotFound,
-                stateHint: "\(target.name) is running, but no normal window was found (it may be minimized).",
+                stateHint: selector != nil ? readableError(error)
+                    : "\(target.name) is running, but no normal window was found (it may be minimized).",
                 window: nil,
                 permissions: perms,
                 homeIndicatorSafeMaxY: nil,
                 activeSnapshotId: currentStore.currentSnapshotId
             )
+            res.windows = windows
+            return res
         }
+        if target.kind == .macosApp || selector != nil { target.id = "\(target.id)@\(win.windowID)" }
 
         var state: MirrorScreenState = .ready
         var hint: String? = nil
@@ -188,7 +288,8 @@ public actor MirrorEngine {
             window: win,
             permissions: perms,
             homeIndicatorSafeMaxY: max(0, win.frame.height - target.homeIndicatorInset),
-            activeSnapshotId: currentStore.currentSnapshotId
+            activeSnapshotId: store(for: target.id).currentSnapshotId,
+            windows: windows
         )
     }
 
@@ -199,6 +300,19 @@ public actor MirrorEngine {
         emitActivity(window: win, action: "snapshot", detail: "reading screen", phase: "start")
         Timing.mark("hud-start", since: t0)
         let ocrScale = options.fast ? 1.0 : max(1.5, min(win.backingScale, 2.0))
+        // Mac apps: read everything from Accessibility (exact text, ~50 ms) unless OCR is requested
+        // or Accessibility shows almost nothing; the frame is still fingerprinted for stale-ref checks.
+        if target.kind == .macosApp, options.ocr != true {
+            let fpTask = Task { try? await ScreenCapturer.captureFingerprint(window: win) }
+            let items = AccessibilitySnapshot.readItems(in: win)
+            Timing.mark("ax-read(\(items.count))", since: t0)
+            if items.count >= 3 {
+                if let fp = await fpTask.value { setFingerprint(fp, for: target.id) }
+                let ocr = OCRResult(windowWidth: win.frame.width, windowHeight: win.frame.height,
+                                    screenState: .ready, stateHint: nil, items: items)
+                return try await finishSnapshot(options: options, target: target, win: win, ocr: ocr, raw: nil, ocrScale: ocrScale, t0: t0)
+            }
+        }
         // iOS-on-Mac / Mac apps: read labeled controls from Accessibility while OCR runs.
         let axTask: Task<[AccessibilitySnapshot.Control], Never>? = target.kind == .iphoneMirroring
             ? nil
@@ -207,7 +321,17 @@ public actor MirrorEngine {
         Timing.mark("capture", since: t0)
         var ocr = try VisionOCR.recognize(in: raw.image, window: win, fast: options.fast)
         Timing.mark("ocr", since: t0)
-        if let axTask {
+        if target.kind == .macosApp {
+            // OCR requested for a Mac app: Accessibility text first, OCR adds what it can't see.
+            let axItems = AccessibilitySnapshot.readItems(in: win)
+            let extra = ocr.items.filter { item in
+                !axItems.contains { CGRect(x: $0.box.x, y: $0.box.y, width: $0.box.width, height: $0.box.height)
+                    .insetBy(dx: -2, dy: -2).contains(CGPoint(x: item.center.x, y: item.center.y)) }
+            }
+            ocr = OCRResult(windowWidth: ocr.windowWidth, windowHeight: ocr.windowHeight,
+                            screenState: ocr.screenState, stateHint: ocr.stateHint,
+                            items: (axItems + extra).sorted { abs($0.box.y - $1.box.y) > 6 ? $0.box.y < $1.box.y : $0.box.x < $1.box.x })
+        } else if let axTask {
             let controls = await axTask.value
             ocr = OCRResult(
                 windowWidth: ocr.windowWidth, windowHeight: ocr.windowHeight,
@@ -216,8 +340,14 @@ public actor MirrorEngine {
             )
             Timing.mark("ax-merge(\(controls.count))", since: t0)
         }
-        snapshotFingerprints[target.id] = FrameDiff.compute(from: raw.image)
+        if let fp = FrameDiff.compute(from: raw.image) { setFingerprint(fp, for: target.id) }
+        return try await finishSnapshot(options: options, target: target, win: win, ocr: ocr, raw: raw, ocrScale: ocrScale, t0: t0)
+    }
 
+    private func finishSnapshot(
+        options: SnapshotOptions, target: AppTargetConfig, win: MirrorWindowInfo, ocr: OCRResult,
+        raw: RawCapture?, ocrScale: Double, t0: UInt64
+    ) async throws -> SnapshotResult {
         var st = store(for: target.id)
         let draft = st.build(
             from: ocr,
@@ -243,7 +373,7 @@ public actor MirrorEngine {
                 includeBase64: options.includeBase64,
                 detectState: false
             )
-            let reuseRaw = abs(options.scale - ocrScale) < 0.05 ? raw : nil
+            let reuseRaw = raw.flatMap { abs(options.scale - ocrScale) < 0.05 ? $0 : nil }
             shot = try await ScreenCapturer.capture(
                 window: win,
                 options: shotOpts,
@@ -378,11 +508,20 @@ public actor MirrorEngine {
     /// (synthetic mouse events are ignored by some UIKit controls); everything else uses mouse events.
     private func tap(target: AppTargetConfig, window: MirrorWindowInfo, request: ClickRequest, expectedLabel: String? = nil) throws -> ActionReceipt {
         let plainTap = request.clicks <= 1 && request.holdMs < 300 && request.button.lowercased() != "right"
-        if target.kind != .iphoneMirroring, plainTap,
-           let pressed = try BackgroundInput.pressViaAccessibility(window: window, request: request, expectedLabel: expectedLabel) {
-            return pressed
+        func deliver() throws -> ActionReceipt {
+            if target.kind != .iphoneMirroring, plainTap,
+               let pressed = try BackgroundInput.pressViaAccessibility(window: window, request: request, expectedLabel: expectedLabel) {
+                return pressed
+            }
+            return try BackgroundInput.click(window: window, request: request)
         }
-        return try BackgroundInput.click(window: window, request: request)
+        // A background Mac app (Xcode) flips a control's state on AXPress but only applies it once it
+        // is active, so the press happens while it treats this window as its active one.
+        if target.kind == .macosApp {
+            if request.foreground == true { return try BackgroundInput.inForeground(window: window) { try deliver() } }
+            return try BackgroundInput.withMainWindow(window, refuseWhileInUse: false, restoreDelayUs: 200_000) { try deliver() }
+        }
+        return try deliver()
     }
 
     private func item(from node: SnapshotNode) -> OCRItem {
@@ -391,7 +530,7 @@ public actor MirrorEngine {
 
     /// ~20-60 ms check that the window still looks like the frame the latest snapshot was read from.
     private func screenUnchangedSinceSnapshot(appId: String, appParam: String?) async -> Bool {
-        guard let saved = snapshotFingerprints[appId],
+        guard let saved = fingerprint(for: appId),
               let (_, win) = try? resolveTarget(appParam),
               let now = try? await ScreenCapturer.captureFingerprint(window: win) else { return false }
         let diff = now.difference(from: saved)
@@ -460,7 +599,7 @@ public actor MirrorEngine {
         try ensureNotPaused()
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (target, win) = try resolveTarget(request.app)
-        let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
+        let beforeFP: FrameDiff.Fingerprint? = request.settle ? (await captureBefore(win)) : nil
 
         let resolved = try await resolveTargetPoint(
             appId: target.id,
@@ -487,7 +626,9 @@ public actor MirrorEngine {
             button: request.button,
             holdMs: request.holdMs
         )
-        let raw = try tap(target: target, window: win, request: concrete, expectedLabel: resolved.matched?.text)
+        var concreteWithMode = concrete
+        concreteWithMode.foreground = request.foreground
+        let raw = try tap(target: target, window: win, request: concreteWithMode, expectedLabel: resolved.matched?.text)
         let detail = resolved.matched.map { "app=\(target.id) target=\"\($0.text)\" \(raw.detail)" } ?? "app=\(target.id) \(raw.detail)"
         let base = ActionReceipt(
             ok: raw.ok,
@@ -519,7 +660,7 @@ public actor MirrorEngine {
         try ensureNotPaused()
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (target, win) = try resolveTarget(request.app)
-        let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
+        let beforeFP: FrameDiff.Fingerprint? = request.settle ? (await captureBefore(win)) : nil
 
         let resolved = try await resolveTargetPoint(
             appId: target.id,
@@ -607,7 +748,7 @@ public actor MirrorEngine {
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (_, win) = try resolveTarget(request.app)
         emitActivity(window: win, action: "swipe", detail: "\(Int(request.x1)),\(Int(request.y1))->\(Int(request.x2)),\(Int(request.y2))", phase: "start")
-        let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
+        let beforeFP: FrameDiff.Fingerprint? = request.settle ? (await captureBefore(win)) : nil
         let receipt = try BackgroundInput.swipe(window: win, request: request)
         let finalReceipt = try await finalize(
             appParam: request.app,
@@ -630,7 +771,7 @@ public actor MirrorEngine {
         let (target, win) = try resolveTarget(request.app)
         let dirLabel = request.direction ?? (request.deltaY < 0 ? "down" : "up")
         emitActivity(window: win, action: "scroll", detail: dirLabel, phase: "start")
-        let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
+        let beforeFP: FrameDiff.Fingerprint? = request.settle ? (await captureBefore(win)) : nil
         let receipt = try BackgroundInput.scroll(window: win, target: target, request: request)
         let finalReceipt = try await finalize(
             appParam: request.app,
@@ -652,7 +793,7 @@ public actor MirrorEngine {
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (target, win) = try resolveTarget(request.app)
         emitActivity(window: win, action: "type", detail: request.text, phase: "start")
-        let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
+        let beforeFP: FrameDiff.Fingerprint? = request.settle ? (await captureBefore(win)) : nil
         let receipt = target.kind == .iphoneMirroring
             ? try BackgroundInput.typeText(window: win, request: request)
             : try BackgroundInput.typeTextViaAccessibility(window: win, element: nil, request: request)
@@ -690,8 +831,15 @@ public actor MirrorEngine {
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (target, win) = try resolveTarget(request.app)
         emitActivity(window: win, action: "key", detail: request.key, phase: "start")
-        let beforeFP: FrameDiff.Fingerprint? = request.settle ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
-        let receipt = try BackgroundInput.pressKey(window: win, request: request, hardwareEvents: target.kind != .iphoneMirroring)
+        let beforeFP: FrameDiff.Fingerprint? = request.settle ? (await captureBefore(win)) : nil
+        let receipt: ActionReceipt
+        if target.kind == .macosApp {
+            receipt = request.foreground == true
+                ? try BackgroundInput.pressKeyInMacAppForeground(window: win, request: request)
+                : try BackgroundInput.pressKeyInMacApp(window: win, request: request)
+        } else {
+            receipt = try BackgroundInput.pressKey(window: win, request: request, hardwareEvents: target.kind != .iphoneMirroring)
+        }
         let finalReceipt = try await finalize(
             appParam: request.app,
             receipt: receipt,
@@ -704,6 +852,28 @@ public actor MirrorEngine {
             screenshotOptions: request.screenshotOptions
         )
         emitActivity(window: win, action: "key", detail: request.key, phase: "finish", elapsedMs: finalReceipt.elapsedMs)
+        return finalReceipt
+    }
+
+    /// Mac apps: press a menu item by path for the target window ("Product > Build").
+    public func menu(_ request: MenuRequest) async throws -> ActionReceipt {
+        try ensureNotPaused()
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        let (target, win) = try resolveTarget(request.app)
+        guard target.kind != .iphoneMirroring else {
+            throw MirrorUseError.invalidArgument("menu is for Mac apps; on iPhone Mirroring use key (home, app_switcher, spotlight).")
+        }
+        emitActivity(window: win, action: "menu", detail: request.path, phase: "start")
+        let settle = request.settle ?? false
+        let beforeFP: FrameDiff.Fingerprint? = settle ? (await captureBefore(win)) : nil
+        let receipt = request.foreground == true
+            ? try BackgroundInput.pressMenuInForeground(window: win, path: request.path)
+            : try BackgroundInput.pressMenu(window: win, path: request.path)
+        let finalReceipt = try await finalize(
+            appParam: request.app, receipt: receipt, startedAtNs: t0, window: win, beforeFP: beforeFP,
+            waitAfterMs: request.waitAfterMs ?? 0, settle: settle, observe: request.observe ?? .none, screenshotOptions: nil
+        )
+        emitActivity(window: win, action: "menu", detail: request.path, phase: "finish", elapsedMs: finalReceipt.elapsedMs)
         return finalReceipt
     }
 
@@ -809,7 +979,7 @@ public actor MirrorEngine {
         try ensureNotPaused()
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (_, win) = try resolveTarget(request.app)
-        let beforeFP: FrameDiff.Fingerprint? = request.settleAfter ? (try? await ScreenCapturer.captureFingerprint(window: win)) : nil
+        let beforeFP: FrameDiff.Fingerprint? = request.settleAfter ? (await captureBefore(win)) : nil
 
         var receipts: [ActionReceipt] = []
         var anyFocusStolen = false
@@ -821,7 +991,7 @@ public actor MirrorEngine {
             switch op {
             case "click", "tap", "long_press":
                 let hold = step.holdMs ?? (op == "long_press" ? 600 : 40)
-                receipt = try await click(ClickRequest(
+                receipt = try await click({ var r = ClickRequest(
                     app: request.app,
                     target: step.target,
                     occurrence: step.occurrence ?? 0,
@@ -831,7 +1001,7 @@ public actor MirrorEngine {
                     clicks: step.clicks ?? 1,
                     holdMs: hold,
                     observe: .none
-                ))
+                ); r.foreground = step.foreground; return r }())
             case "fill":
                 guard let text = step.text else {
                     throw MirrorUseError.invalidArgument("Batch step 'fill' requires text.")
@@ -882,16 +1052,21 @@ public actor MirrorEngine {
                     clearFirst: step.clearFirst ?? false,
                     observe: .none
                 ))
+            case "menu":
+                guard let path = step.path ?? step.text else {
+                    throw MirrorUseError.invalidArgument("Batch step 'menu' requires path, e.g. \"Product > Build\".")
+                }
+                receipt = try await menu(MenuRequest(app: request.app, path: path, foreground: step.foreground))
             case "key":
                 guard let key = step.key else {
                     throw MirrorUseError.invalidArgument("Batch step 'key' requires key.")
                 }
-                receipt = try await pressKey(KeyRequest(
+                receipt = try await pressKey({ var r = KeyRequest(
                     app: request.app,
                     key: key,
                     repeatCount: step.repeatCount ?? 1,
                     observe: .none
-                ))
+                ); r.foreground = step.foreground; return r }())
             case "click_text":
                 guard let query = step.query else {
                     throw MirrorUseError.invalidArgument("Batch step 'click_text' requires query.")
@@ -938,7 +1113,12 @@ public actor MirrorEngine {
 
         var changed = false
         if request.settleAfter, let fp = beforeFP {
-            changed = await waitUntilSettled(window: win, baseline: fp, timeoutMs: 2_200, stableMs: 220, changeThreshold: 0.012)
+            stateLock.lock(); let axBefore = axSignatures.removeValue(forKey: win.windowID); stateLock.unlock()
+            if let axBefore {
+                changed = await waitUntilSettledMacApp(window: win, before: axBefore, baseline: fp, timeoutMs: 2_200)
+            } else {
+                changed = await waitUntilSettled(window: win, baseline: fp, timeoutMs: 2_200, stableMs: 220, changeThreshold: 0.012)
+            }
         }
 
         let (snap, shot) = try await collectObservation(appParam: request.app, mode: request.observe, screenshotOptions: request.screenshotOptions, waitPastLoading: changed)
@@ -1081,7 +1261,12 @@ public actor MirrorEngine {
         var warning = receipt.warning
         var changed = false
         if settle, let fp = beforeFP {
-            changed = await waitUntilSettled(window: window, baseline: fp, timeoutMs: 2_500, stableMs: 220, changeThreshold: 0.012)
+            stateLock.lock(); let axBefore = axSignatures.removeValue(forKey: window.windowID); stateLock.unlock()
+            if let axBefore {
+                changed = await waitUntilSettledMacApp(window: window, before: axBefore, baseline: fp, timeoutMs: 2_500)
+            } else {
+                changed = await waitUntilSettled(window: window, baseline: fp, timeoutMs: 2_500, stableMs: 220, changeThreshold: 0.012)
+            }
             // Typing changes too few pixels to count; its own read-back / visibility check covers it.
             if !changed && warning == nil && receipt.action != "type" && receipt.action != "fill" {
                 warning = "The screen did not change within 2.5 s after this \(receipt.action); it may not have taken effect. Check the screen before going on."
@@ -1110,6 +1295,12 @@ public actor MirrorEngine {
     // MARK: - RPC Dispatcher
 
     public func dispatch(_ req: DaemonRequest) async -> DaemonResponse {
+        await LaneGate.shared.run(laneKeys(method: req.method, paramsJSON: req.paramsJSON)) {
+            await dispatchUnlocked(req)
+        }
+    }
+
+    private func dispatchUnlocked(_ req: DaemonRequest) async -> DaemonResponse {
         let decoder = JSONDecoder()
         let encoder = JSONEncoder()
         do {
@@ -1197,6 +1388,10 @@ public actor MirrorEngine {
             case "key":
                 guard let p = req.paramsJSON else { throw MirrorUseError.invalidArgument("Missing key params") }
                 let res = try await pressKey(try decoder.decode(KeyRequest.self, from: p))
+                return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(res))
+            case "menu":
+                guard let p = req.paramsJSON else { throw MirrorUseError.invalidArgument("Missing menu params") }
+                let res = try await menu(try decoder.decode(MenuRequest.self, from: p))
                 return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(res))
             case "click_text":
                 guard let p = req.paramsJSON else { throw MirrorUseError.invalidArgument("Missing click_text params") }

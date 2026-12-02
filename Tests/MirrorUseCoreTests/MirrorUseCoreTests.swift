@@ -235,4 +235,64 @@ final class MirrorUseCoreTests: XCTestCase {
         XCTAssertFalse(AccessibilitySnapshot.labelMatches("竞争激烈？让简历脱颖而出！", expected: "iOS"))
         XCTAssertFalse(AccessibilitySnapshot.labelMatches(nil, expected: "iOS"))
     }
+
+    func testWindowSelectorSplitting() {
+        XCTAssertEqual(WindowLocator.splitWindowSelector("xcode@MyApp").app, "xcode")
+        XCTAssertEqual(WindowLocator.splitWindowSelector("xcode@MyApp").window, "MyApp")
+        XCTAssertEqual(WindowLocator.splitWindowSelector("@33394").window, "33394")
+        XCTAssertNil(WindowLocator.splitWindowSelector("@33394").app)
+        XCTAssertNil(WindowLocator.splitWindowSelector("boss").window)
+        XCTAssertNil(WindowLocator.splitWindowSelector(nil).app)
+    }
+
+    func testMenuTitleNormalization() {
+        XCTAssertEqual(BackgroundInput.normalizedMenuTitle(" Clean Build Folder… "), "clean build folder")
+        XCTAssertEqual(BackgroundInput.normalizedMenuTitle("Save As..."), "save as")
+        XCTAssertEqual(BackgroundInput.normalizedMenuTitle("Build"), "build")
+    }
+
+    func testTidyDropsDuplicatesOfNumberedLinesAndRepeats() {
+        func item(_ text: String, y: Double, role: String? = nil) -> OCRItem {
+            OCRItem(text: text, confidence: 1, box: RectDTO(x: 0, y: y, width: 300, height: 18), center: PointDTO(x: 150, y: y + 9), role: role)
+        }
+        let items = [item("/// doc comment", y: 100, role: "line 5"), item("/// doc comment", y: 100)]
+            + (0..<6).map { item("Minimap Landmark", y: Double(200 + $0 * 3)) } + [item("Run", y: 10, role: "button")]
+        let tidy = AccessibilitySnapshot.tidy(items)
+        XCTAssertEqual(tidy.filter { $0.text == "/// doc comment" }.count, 1)
+        XCTAssertEqual(tidy.first { $0.text == "/// doc comment" }?.role, "line 5")
+        XCTAssertEqual(tidy.filter { $0.text == "Minimap Landmark" }.count, 1)
+        XCTAssertEqual(tidy.first?.text, "Run")
+    }
+
+    func testLaneGateSerializesOneLaneAndRunsOthersInParallel() async {
+        let gate = LaneGate()
+        let log = LockedLog()
+        let start = Date()
+        await withTaskGroup(of: Void.self) { group in
+            for (i, key) in ["a", "a", "b"].enumerated() {
+                group.addTask {
+                    await gate.run([key]) {
+                        log.append("start \(i)")
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        log.append("end \(i)")
+                    }
+                }
+            }
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        // Two "a" requests queue (0.4 s); "b" runs alongside them.
+        XCTAssertGreaterThan(elapsed, 0.38)
+        XCTAssertLessThan(elapsed, 0.6)
+        let entries = log.entries
+        let aStarts = entries.enumerated().filter { $0.element == "start 0" || $0.element == "start 1" }.map(\.offset)
+        let aEnds = entries.enumerated().filter { $0.element == "end 0" || $0.element == "end 1" }.map(\.offset)
+        XCTAssertLessThan(aEnds[0], aStarts[1], "the second request on lane a must wait for the first")
+    }
+}
+
+final class LockedLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func append(_ s: String) { lock.lock(); items.append(s); lock.unlock() }
+    var entries: [String] { lock.lock(); defer { lock.unlock() }; return items }
 }

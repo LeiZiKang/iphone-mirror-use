@@ -6,7 +6,77 @@ import Foundation
 /// Accessibility tree, to merge into the OCR snapshot. It finds what OCR cannot: icon-only buttons
 /// ("icon re close"), faint placeholders ("搜索职位/公司"), and tab bars, and it tells the agent which
 /// text is actually tappable. It runs alongside OCR, so it adds no wall time.
+@_silgen_name("_AXUIElementGetWindow")
+private func _AXUIElementGetWindow(_ element: AXUIElement, _ id: UnsafeMutablePointer<CGWindowID>) -> AXError
+
 public enum AccessibilitySnapshot {
+    /// The window-server id of an AX window (private but long-stable SPI; nil if unavailable).
+    public static func windowID(of element: AXUIElement) -> UInt32? {
+        var id: CGWindowID = 0
+        return _AXUIElementGetWindow(element, &id) == .success && id != 0 ? id : nil
+    }
+
+    /// The app's main window id (the window its menu commands act on).
+    public static func mainWindowID(pid: pid_t) -> UInt32? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        guard let main = attribute(app, kAXMainWindowAttribute), CFGetTypeID(main) == AXUIElementGetTypeID() else { return nil }
+        return windowID(of: main as! AXUIElement) // swiftlint:disable:this force_cast
+    }
+
+    /// The AX element of exactly this window. Windows of one app can share a frame (Xcode projects),
+    /// so match by window id; the frame is only a fallback.
+    public static func windowElement(for window: MirrorWindowInfo) -> AXUIElement? {
+        let app = AXUIElementCreateApplication(window.pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
+        if let exact = windows.first(where: { windowID(of: $0) == window.windowID }) { return exact }
+        let winRect = CGRect(x: window.frame.x, y: window.frame.y, width: window.frame.width, height: window.frame.height)
+        return windows.first { frame($0).map { abs($0.minX - winRect.minX) < 4 && abs($0.minY - winRect.minY) < 4 } ?? false }
+            ?? (windows.count == 1 ? windows.first : nil)
+    }
+
+    /// Frames (screen points) of the modal dialogs an app is showing. Matched by frame because one
+    /// alert can own more than one window-server window.
+    public static func modalWindowFrames(pid: pid_t) -> [CGRect] {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        return (attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? [])
+            .filter { (attribute($0, kAXModalAttribute) as? Bool) == true }
+            .compactMap { frame($0) }
+    }
+
+    /// A modal dialog the app is showing in another window (Xcode's "file changed on disk" alert, an
+    /// app-modal open panel). While it is up the app ignores commands for its other windows.
+    /// Returns its window id and the first lines of its text.
+    public static func blockingDialog(for window: MirrorWindowInfo) -> (windowID: UInt32, text: String)? {
+        let app = AXUIElementCreateApplication(window.pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        for w in attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? [] {
+            guard (attribute(w, kAXModalAttribute) as? Bool) == true, let id = windowID(of: w), id != window.windowID else { continue }
+            var lines: [String] = []
+            var stack = [w]
+            var visited = 0
+            while let el = stack.popLast(), visited < 200, lines.count < 4 {
+                visited += 1
+                if (attribute(el, kAXRoleAttribute) as? String) == "AXStaticText",
+                   let t = (attribute(el, kAXValueAttribute) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+                    lines.append(t)
+                }
+                stack.append(contentsOf: (attribute(el, kAXChildrenAttribute) as? [AXUIElement] ?? []).reversed())
+            }
+            return (id, lines.joined(separator: " ").prefix(200).description)
+        }
+        return nil
+    }
+
+    /// Whether an element sits in the given window (unknown counts as yes).
+    public static func belongs(_ element: AXUIElement, to window: MirrorWindowInfo) -> Bool {
+        guard let w = attribute(element, kAXWindowAttribute), CFGetTypeID(w) == AXUIElementGetTypeID(),
+              let id = windowID(of: w as! AXUIElement) else { return true } // swiftlint:disable:this force_cast
+        return id == window.windowID
+    }
+
     static let controlRoles: Set<String> = [
         "AXButton", "AXRadioButton", "AXCheckBox", "AXTextField", "AXTextArea", "AXSearchField",
         "AXComboBox", "AXLink", "AXPopUpButton", "AXMenuButton", "AXSlider", "AXSwitch", "AXTab",
@@ -23,13 +93,13 @@ public enum AccessibilitySnapshot {
         public let box: RectDTO // window-local points
     }
 
-    private static func attribute(_ element: AXUIElement, _ name: String) -> AnyObject? {
+    static func attribute(_ element: AXUIElement, _ name: String) -> AnyObject? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
         return value as AnyObject?
     }
 
-    private static func frame(_ element: AXUIElement) -> CGRect? {
+    static func frame(_ element: AXUIElement) -> CGRect? {
         guard let p = attribute(element, kAXPositionAttribute), let s = attribute(element, kAXSizeAttribute),
               CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
         var origin = CGPoint.zero
@@ -60,10 +130,7 @@ public enum AccessibilitySnapshot {
         let app = AXUIElementCreateApplication(window.pid)
         AXUIElementSetMessagingTimeout(app, 0.5)
         let winRect = CGRect(x: window.frame.x, y: window.frame.y, width: window.frame.width, height: window.frame.height)
-        guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return [] }
-        let root = windows.first { frame($0).map { abs($0.minX - winRect.minX) < 4 && abs($0.minY - winRect.minY) < 4 } ?? false }
-            ?? windows.first
-        guard let root else { return [] }
+        guard let root = windowElement(for: window) else { return [] }
 
         let deadline = Date().addingTimeInterval(budget)
         var out: [Control] = []
@@ -177,7 +244,7 @@ public enum AccessibilitySnapshot {
         }
         var hit: AXUIElement?
         if AXUIElementCopyElementAtPosition(app, Float(winRect.minX + local.x), Float(winRect.minY + local.y), &hit) == .success,
-           var current = hit {
+           var current = hit, belongs(current, to: window) {
             for _ in 0..<6 {
                 let role = attribute(current, kAXRoleAttribute) as? String ?? ""
                 if role == "AXWindow" || role == "AXApplication" { break }
@@ -188,9 +255,7 @@ public enum AccessibilitySnapshot {
             }
         }
 
-        guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement],
-              let root = windows.first(where: { frame($0).map { abs($0.minX - winRect.minX) < 4 && abs($0.minY - winRect.minY) < 4 } ?? false })
-                ?? windows.first else { return best }
+        guard let root = windowElement(for: window) else { return best }
         let deadline = Date().addingTimeInterval(0.8)
         var stack: [(AXUIElement, Int)] = [(root, 0)]
         var visited = 0
@@ -208,6 +273,145 @@ public enum AccessibilitySnapshot {
             }
         }
         return best
+    }
+
+    // MARK: - Reading a Mac app from Accessibility
+
+    private static func parameterized(_ element: AXUIElement, _ name: String, _ param: AnyObject) -> AnyObject? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(element, name as CFString, param, &value) == .success else { return nil }
+        return value as AnyObject?
+    }
+
+    private static func cfRange(_ value: AnyObject?) -> CFRange? {
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var range = CFRange(location: 0, length: 0)
+        return AXValueGetValue(value as! AXValue, .cfRange, &range) ? range : nil // swiftlint:disable:this force_cast
+    }
+
+    private static func rect(_ value: AnyObject?) -> CGRect? {
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var r = CGRect.zero
+        return AXValueGetValue(value as! AXValue, .cgRect, &r) ? r : nil // swiftlint:disable:this force_cast
+    }
+
+    /// The visible lines of a text area (Xcode's source editor, a console), each with its position,
+    /// tagged `line N` (1-based). Nil when the element can't report its visible range.
+    static func visibleLines(of area: AXUIElement, window winRect: CGRect, clip: CGRect, limit: Int = 120) -> [OCRItem]? {
+        guard let visible = cfRange(attribute(area, kAXVisibleCharacterRangeAttribute)) else { return nil }
+        guard visible.length > 0 else { return [] }
+        let text = (attribute(area, kAXValueAttribute) as? String ?? "") as NSString
+        func line(for index: Int) -> Int? {
+            (parameterized(area, "AXLineForIndex", NSNumber(value: index)) as? NSNumber)?.intValue
+        }
+        guard let first = line(for: visible.location),
+              let last = line(for: max(visible.location, visible.location + visible.length - 1)) else { return nil }
+        var out: [OCRItem] = []
+        for n in first...min(last, first + limit - 1) {
+            guard let range = cfRange(parameterized(area, "AXRangeForLine", NSNumber(value: n))),
+                  range.location >= 0, range.location + range.length <= text.length else { continue }
+            let content = text.substring(with: NSRange(location: range.location, length: range.length))
+                .trimmingCharacters(in: .newlines)
+            guard !content.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+            var r = range
+            guard let axRange = AXValueCreate(.cfRange, &r),
+                  let bounds = rect(parameterized(area, "AXBoundsForRange", axRange)),
+                  bounds.intersects(clip) else { continue }
+            let local = bounds.offsetBy(dx: -winRect.minX, dy: -winRect.minY)
+            out.append(OCRItem(
+                text: content.count > 160 ? String(content.prefix(160)) + "…" : content,
+                confidence: 1,
+                box: RectDTO(x: Double(local.minX), y: Double(local.minY), width: Double(local.width), height: Double(local.height)),
+                center: PointDTO(x: (Double(local.midX) * 10).rounded() / 10, y: (Double(local.midY) * 10).rounded() / 10),
+                role: "line \(n + 1)"
+            ))
+        }
+        return out
+    }
+
+    /// Everything readable in a Mac app's window, straight from Accessibility: visible text, labeled
+    /// controls (with their roles), unlabeled icon buttons and the visible lines of text areas. Exact
+    /// text in a few dozen milliseconds, where OCR of a large window takes seconds and misreads code.
+    /// Only what is on screen: subtrees outside the window or their scroll area are skipped.
+    public static func readItems(in window: MirrorWindowInfo, budget: TimeInterval = 1.0) -> [OCRItem] {
+        guard let root = windowElement(for: window) else { return [] }
+        let winRect = CGRect(x: window.frame.x, y: window.frame.y, width: window.frame.width, height: window.frame.height)
+        let deadline = Date().addingTimeInterval(budget)
+        var out: [OCRItem] = []
+        var seen = Set<String>()
+        func add(_ text: String, _ f: CGRect, role: String?) {
+            let t = text.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { return }
+            let local = f.offsetBy(dx: -winRect.minX, dy: -winRect.minY).intersection(CGRect(origin: .zero, size: winRect.size))
+            guard local.width >= 2, local.height >= 2, local.minY >= 28 || role != nil else { return }
+            let key = "\(t)|\(Int(local.midX / 3))|\(Int(local.midY / 3))"
+            guard seen.insert(key).inserted else { return }
+            let shown = t.count > 160 ? String(t.prefix(160)) + "…" : t
+            out.append(OCRItem(
+                text: shown, confidence: 1,
+                box: RectDTO(x: Double(local.minX), y: Double(local.minY), width: Double(local.width), height: Double(local.height)),
+                center: PointDTO(x: (Double(local.midX) * 10).rounded() / 10, y: (Double(local.midY) * 10).rounded() / 10),
+                role: role
+            ))
+        }
+        var stack: [(AXUIElement, CGRect, Int)] = [(root, winRect, 0)]
+        var visited = 0
+        while let (el, clip, depth) = stack.popLast(), visited < 6_000, Date() < deadline {
+            visited += 1
+            let role = attribute(el, kAXRoleAttribute) as? String ?? ""
+            let f = frame(el)
+            if let f, f.width > 0, f.height > 0, !f.intersects(clip) { continue }
+            var childClip = clip
+            if role == "AXScrollArea", let f { childClip = clip.intersection(f) }
+
+            // The window's own close / minimize / zoom buttons: never something to tap for an agent.
+            if role == "AXButton", let sub = attribute(el, kAXSubroleAttribute) as? String,
+               ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"].contains(sub) { continue }
+            if role == "AXTextArea", let f, let lines = visibleLines(of: el, window: winRect, clip: clip.intersection(f)) {
+                if lines.isEmpty, let name = label(of: el, role: role) { add(name, f, role: "input") }
+                out.append(contentsOf: lines)
+                continue // the lines are the content; children are text runs
+            }
+            if role == "AXStaticText", let f {
+                let text = (attribute(el, kAXValueAttribute) as? String) ?? label(of: el, role: role) ?? ""
+                add(text, f, role: nil)
+            } else if controlRoles.contains(role), let f {
+                var text = label(of: el, role: role)
+                if role == "AXPopUpButton" || role == "AXMenuButton" || role == "AXCheckBox" || role == "AXRadioButton",
+                   let value = attribute(el, kAXValueAttribute) as? String, !value.isEmpty, value != text {
+                    text = text.map { "\($0): \(value)" } ?? value
+                }
+                if text == nil, (6...64).contains(f.width), (6...64).contains(f.height), hasPress(el) { text = iconLabel }
+                if let text { add(text, f, role: roleNames[role] ?? "control") }
+            } else if iconRoles.contains(role), let f, (10...64).contains(f.width), (10...64).contains(f.height), hasPress(el) {
+                add(label(of: el, role: role) ?? iconLabel, f, role: "button")
+            }
+            if depth < 60, let kids = attribute(el, kAXChildrenAttribute) as? [AXUIElement] {
+                for k in kids.reversed() { stack.append((k, childClip, depth + 1)) }
+            }
+        }
+        return tidy(out)
+    }
+
+    /// Drops plain text that repeats a numbered editor line (some editors draw comments as a separate
+    /// element) and collapses decorations repeated many times (a code minimap's landmarks) to one.
+    static func tidy(_ items: [OCRItem]) -> [OCRItem] {
+        let lines = items.filter { $0.role?.hasPrefix("line ") == true }
+        var counts: [String: Int] = [:]
+        for item in items where item.role == nil { counts[item.text, default: 0] += 1 }
+        var keptRepeated = Set<String>()
+        var result = items.filter { item in
+            guard item.role == nil else { return true }
+            if lines.contains(where: { line in
+                (line.text.contains(item.text) || item.text.contains(line.text))
+                    && CGRect(x: line.box.x, y: line.box.y, width: line.box.width, height: line.box.height)
+                        .insetBy(dx: -2, dy: -2).contains(CGPoint(x: item.center.x, y: item.center.y))
+            }) { return false }
+            if (counts[item.text] ?? 0) > 3 { return keptRepeated.insert(item.text).inserted }
+            return true
+        }
+        result.sort { lhs, rhs in abs(lhs.box.y - rhs.box.y) > 6 ? lhs.box.y < rhs.box.y : lhs.box.x < rhs.box.x }
+        return result
     }
 
     /// Merges controls into OCR items: an OCR line inside a control with matching text is tagged with

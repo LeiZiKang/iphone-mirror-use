@@ -146,6 +146,14 @@ Agents without MCP can run the same commands in a shell. Either way, have the ag
 
 ---
 
+## Several Agents at Once, and Apps with Several Windows
+
+- **Agents work in parallel.** Each agent can drive its own app or window at the same time (one in BOSS直聘, one in an Xcode project, one on the iPhone). Requests for the same window wait their turn; reads in different windows never wait. Actions in one Mac app run one at a time, because they briefly make their window the app's active one.
+- **Pick a window** in a Mac app that has several (Xcode projects, documents): `--window <part of the title or window id>` on the CLI, `window` in MCP tools. `mirror-use --app xcode status` lists the windows; without `--window` the app's main window is used. Each window keeps its own `@refs`.
+- **Mac apps are read from Accessibility**: exact text in tens of milliseconds, controls tagged with their role, and the visible lines of code editors tagged `<line N>` (the real source line). Add `--ocr` (`ocr: true`) to also run text recognition, for canvases and previews Accessibility can't see.
+- **Menu commands**: `mirror-use --app xcode --window MyApp menu "View > Navigators > Find"` presses a menu item for that window, not whichever is active; an unknown path lists the available items. A key that is a menu shortcut (`cmd+a`) presses its menu item the same way.
+- **Limits.** If the person is using the app in front with another of its windows, menu commands and keys are refused rather than switching their window. Some commands only run while the app is really in front, such as Xcode's Build, Run and Test: add `--foreground` (`foreground: true`) to bring the app forward for a moment after a pause in the person's typing; focus goes back to their app. Without it such commands do nothing and `--settle` reports `WARNING:`. While another window of the app shows a modal dialog (Xcode's "file changed on disk"), commands are refused with the dialog's text; `status` marks it `isModal`. `xcodebuild` remains the most reliable way to build.
+
 ## Reading Results
 
 - **Snapshots** list text with refs (`@5`) and positions. In Mac apps they also list Accessibility controls tagged `<button>`, `<tab>` or `<input>`, including icon buttons and faint placeholders text recognition misses; an icon button with no name shows as `"icon" <button>` (a back arrow, for example). Lines cut in half by a list edge or a bar are left out, and dark screens are read too.
@@ -176,17 +184,19 @@ Agents keep working: the background app and every connected MCP server switch to
 | `App '<id>' is not running` | Open the app (it can stay in the background), or check its id with `mirror-use app list`. |
 | Can't see MirrorUse in the menu bar | macOS hides menu bar icons that don't fit. Switch to **Dock** in the MirrorUse window. |
 | iPhone `scroll` fails with "could not be brought to the front" | Another app (often a full-screen game) kept focus. Tap visible items instead, or leave full screen and retry. |
+| A menu command or key fails with "is in front and another of its windows is active" | The person is using that app with another window; wait, or use a button in the agent's window. |
+| Xcode Build / Run does nothing (`WARNING:` after `--settle`) | Xcode runs those only when it is in front: add `--foreground`. If a command fails with "is showing a dialog", someone has to answer that dialog first. |
 | An agent seems to run old code | Compare `mirror-use --version` with `git log -1`; rerun `./scripts/build-app.sh`. |
 
 ---
 
-## MCP Tools (17 Tools)
+## MCP Tools (18 Tools)
 
 | Category | Tools |
 |---|---|
-| **App Registry** | `mirror_apps` (`list` / `discover` / `add` / `remove` in `~/.config/iphone-mirror-use/apps.json`); every tool below also accepts optional `app` |
+| **App Registry** | `mirror_apps` (`list` / `discover` / `add` / `remove` in `~/.config/iphone-mirror-use/apps.json`); every tool below also accepts optional `app` and `window` |
 | **Observe** | `mirror_status`, `mirror_snapshot` (fast `@1..@N` text map + optional Set-of-Mark image), `mirror_screenshot` (`crop` Retina zoom / `grid` / `annotate`), `mirror_ocr` |
-| **Act (Background)** | `mirror_click` (`@ref` / `text=...` / `x,y`), `mirror_fill` (click + clear + Unicode type + Enter + observe), `mirror_type` (ASCII/Chinese/Emoji), `mirror_key` (`home`/`app_switcher`/`spotlight`/`control_center`/`return`/`delete`/`escape`/`cmd+a..z`), `mirror_swipe`, `mirror_scroll` |
+| **Act (Background)** | `mirror_click` (`@ref` / `text=...` / `x,y`), `mirror_fill` (click + clear + Unicode type + Enter + observe), `mirror_type` (ASCII/Chinese/Emoji), `mirror_key` (`home`/`app_switcher`/`spotlight`/`control_center`/`return`/`delete`/`escape`/`cmd+a..z`), `mirror_swipe`, `mirror_scroll`, `mirror_menu` (Mac apps: `Product > Build`-style menu paths for one window) |
 | **Flow & Speed** | `mirror_wait` (wait for text or visual settle), `mirror_batch` (multi-step macro in 1 turn) |
 | **Experience Packs** | `mirror_pack_list` (auto-match current app), `mirror_pack_get`, `mirror_pack_run` (`{{param}}` recipes), `mirror_pack_save` (agent self-learning) |
 
@@ -218,6 +228,11 @@ mirror-use batch --json '{
   ],
   "observe": "snapshot"
 }'
+
+# Mac apps with several windows: list them, read one, use its menus
+mirror-use --app xcode status
+mirror-use --app xcode --window MyApp snapshot
+mirror-use --app xcode --window MyApp menu "View > Navigators > Find"
 
 # Full JSON instead of the short receipt
 mirror-use click @4 --observe snapshot --json

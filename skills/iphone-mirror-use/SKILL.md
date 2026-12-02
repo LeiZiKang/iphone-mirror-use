@@ -13,6 +13,7 @@ Operate iPhone apps (through macOS iPhone Mirroring) and Mac apps (including iOS
 2. `mirror_apps` lists the apps you may operate. Only registered apps can be targeted. If the app you need is missing, `mirror_apps(action: "discover")` shows running windows; add one with `mirror_apps(action: "add", id, name, bundleId, kind: "ios_on_mac" | "macos_app")`, after the person agrees.
 3. `mirror_pack_list(matchCurrentScreen: true)`: an Experience Pack may already hold tips, `dangerZones` and recipes for this app. Read it before acting.
 4. If `screenState` is `locked`, `in_use` (the iPhone is being used) or `paused`, stop and tell the person.
+5. A Mac app with several windows (Xcode projects): `mirror_status` lists `windows`; pass `window` (part of the title, or the id) on every call so you work in your own window. Other agents may be working in the other windows at the same time.
 
 ## Working loop
 
@@ -28,6 +29,8 @@ Operate iPhone apps (through macOS iPhone Mirroring) and Mac apps (including iOS
 - **Targets**: `@ref` from the latest snapshot; `text=Label` prefers an exact match, then a control, then text containing it (`text="Exact"` or `occurrence` to choose); or `x`/`y` in window points. If the screen changed since the snapshot, an `@ref` is found again by its text, or the call fails asking for a new snapshot: take one, don't retry blindly. An out-of-range `occurrence` is an error.
 - **Type / fill**: Mac apps receive the text through Accessibility and it is read back to confirm. iPhone Mirroring types key events; Chinese is sent in runs; `clearFirst` deletes the old text character by character, wherever the cursor landed.
 - **Scroll**: Mac apps scroll fully in the background, about a page per call. On iPhone Mirroring a scroll briefly brings the window forward (Apple ignores background scrolling) and restores everything; one call with a direction moves about a screen, so don't spam small scrolls. If another app (e.g. a full-screen game) keeps focus, the scroll fails with an error and sends nothing: tap what is visible or ask the person.
+- **Mac apps**: read from Accessibility (exact, fast); code editors list visible lines as `<line N>` with the real line number. `snapshot(ocr: true)` adds text recognition for canvases and previews. `mirror_menu(path: "View > Navigators > Find")` presses a menu item for your window; a menu shortcut sent with `key` does the same. While the person uses the app in front with another window, menus and keys are refused: wait or use a button. Xcode's Build / Run / Test do nothing in the background (`settle` warns): pass `foreground: true` to bring Xcode forward for a moment, or use `xcodebuild`. A command refused because the app "is showing a dialog" needs the person: don't answer someone else's dialog.
+- **Several agents**: requests for the same window queue; different windows and apps run in parallel. Don't touch windows another agent is using.
 - **iPhone keys**: `key("home")`, `key("app_switcher")`, `key("spotlight")`, `return`, `delete`, `escape`. Keep taps above `safeMaxY` (bottom ~34 pt triggers the Home gesture) and below the status bar (tapping it scrolls to top).
 
 ## Reading receipts
@@ -50,7 +53,9 @@ Operate iPhone apps (through macOS iPhone Mirroring) and Mac apps (including iOS
 mirror-use doctor                       # build, daemon, permissions
 mirror-use --version
 mirror-use app list | discover | add <id> --name "<Name>" --bundle <bundleId> --kind ios_on_mac|macos_app
-mirror-use --app <id> status
+mirror-use --app <id> status                          # Mac apps: also lists windows
+mirror-use --app <id> --window "<title part>" snapshot [--ocr]
+mirror-use --app <id> --window "<title part>" menu "Product > Build"
 mirror-use --app <id> snapshot [--with-screenshot /tmp/s.jpg --annotate]
 mirror-use --app <id> screenshot --out /tmp/s.jpg [--crop x1,y1,x2,y2] [--grid]
 mirror-use --app <id> click @6 | "text=Label" | <x> <y> | --x <x> --y <y>   [--settle] [--observe snapshot] [--json]

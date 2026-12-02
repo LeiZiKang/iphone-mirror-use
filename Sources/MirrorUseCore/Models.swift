@@ -126,6 +126,8 @@ public struct StatusResponse: Codable, Sendable {
     public let permissions: PermissionStatus
     public let homeIndicatorSafeMaxY: Double?
     public let activeSnapshotId: Int
+    /// Mac apps: every window an agent can target (pass `"app@<title or id>"`), main window first.
+    public var windows: [WindowLocator.WindowSummary]?
 
     public init(
         version: String = MirrorUseVersion.current,
@@ -138,7 +140,8 @@ public struct StatusResponse: Codable, Sendable {
         window: MirrorWindowInfo?,
         permissions: PermissionStatus,
         homeIndicatorSafeMaxY: Double?,
-        activeSnapshotId: Int = 0
+        activeSnapshotId: Int = 0,
+        windows: [WindowLocator.WindowSummary]? = nil
     ) {
         self.version = version
         self.mode = mode
@@ -151,6 +154,7 @@ public struct StatusResponse: Codable, Sendable {
         self.permissions = permissions
         self.homeIndicatorSafeMaxY = homeIndicatorSafeMaxY
         self.activeSnapshotId = activeSnapshotId
+        self.windows = windows
     }
 }
 
@@ -365,6 +369,9 @@ public struct ClickRequest: Codable, Sendable {
     public var settle: Bool
     public var observe: ObserveMode
     public var screenshotOptions: ScreenshotOptions?
+    /// Mac apps: briefly bring the app forward for this action (commands such as Xcode's Build and Run
+    /// only run while it is in front), then restore the person's app. Waits for a pause in their typing.
+    public var foreground: Bool?
 
     public init(
         app: String? = nil,
@@ -591,6 +598,9 @@ public struct KeyRequest: Codable, Sendable {
     public var settle: Bool
     public var observe: ObserveMode
     public var screenshotOptions: ScreenshotOptions?
+    /// Mac apps: briefly bring the app forward for this action (commands such as Xcode's Build and Run
+    /// only run while it is in front), then restore the person's app. Waits for a pause in their typing.
+    public var foreground: Bool?
 
     public init(
         app: String? = nil,
@@ -608,6 +618,26 @@ public struct KeyRequest: Codable, Sendable {
         self.settle = settle
         self.observe = observe
         self.screenshotOptions = screenshotOptions
+    }
+}
+
+/// Presses a menu item of a Mac app by path, e.g. "Product > Build", on behalf of the target window.
+public struct MenuRequest: Codable, Sendable {
+    public var app: String?
+    public var path: String
+    public var waitAfterMs: Int?
+    public var settle: Bool?
+    public var observe: ObserveMode?
+    /// Briefly bring the app forward for the command (see `ClickRequest.foreground`).
+    public var foreground: Bool?
+
+    public init(app: String? = nil, path: String, waitAfterMs: Int? = nil, settle: Bool? = nil, observe: ObserveMode? = nil, foreground: Bool? = nil) {
+        self.foreground = foreground
+        self.app = app
+        self.path = path
+        self.waitAfterMs = waitAfterMs
+        self.settle = settle
+        self.observe = observe
     }
 }
 
@@ -744,6 +774,10 @@ public struct BatchStep: Codable, Sendable {
     public var disappear: Bool?
     public var timeoutMs: Int?
     public var ms: Int?
+    /// `menu` steps: the menu path, e.g. "Product > Build".
+    public var path: String?
+    /// `click`, `key` and `menu` steps in Mac apps: briefly bring the app forward.
+    public var foreground: Bool?
 }
 
 public struct BatchRequest: Codable, Sendable {

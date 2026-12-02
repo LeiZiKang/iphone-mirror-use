@@ -15,7 +15,9 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
     private let maxRecent = 12
 
     private var statusItem: NSStatusItem?
-    private var hud: WindowOverlayHUD?
+    /// One glow per window, so several agents working at once each light up their own window.
+    private var huds: [UInt32: WindowOverlayHUD] = [:]
+    private var hudLastUsed: [UInt32: Date] = [:]
     @MainActor private var model: MirrorUseModel?
     @MainActor private var mainWindow: MainWindowController?
     @MainActor private var dockState: DockIconState = .idle
@@ -39,7 +41,7 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
             setTheme: { [weak self] id in
                 guard let theme = GlowTheme.named(id) else { return }
                 GlowTheme.save(theme)
-                self?.hud?.theme = theme
+                self?.forEachHUD { $0.theme = theme }
                 self?.model?.themeID = id
             },
             setGlowEnabled: { [weak self] on in self?.setHUDEnabled(on) },
@@ -47,7 +49,6 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
             openPacks: { [weak self] in self?.openPacksFolder() },
             quit: { [weak self] in self?.quitDaemon() }
         ))
-        self.hud = WindowOverlayHUD()
         installMainMenu()
         applyPresence()
         refreshStatusButton()
@@ -187,7 +188,7 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
         DispatchQueue.main.async { [weak self] in
             self?.refreshStatusButton()
             if paused {
-                self?.hud?.fadeOut()
+                self?.forEachHUD { $0.fadeOut() }
             }
         }
     }
@@ -227,7 +228,7 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
             if hudOn, let frame = event.windowFrame {
                 let finished = event.phase != "start"
                 let isScan = (event.action == "snapshot" || event.action == "ocr") && !finished
-                self.hud?.show(
+                self.hud(for: event.windowID ?? 0).show(
                     windowFrame: frame,
                     windowID: event.windowID,
                     cornerRadius: event.cornerRadius,
@@ -259,6 +260,30 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
             }
         }
+    }
+
+    @MainActor private func forEachHUD(_ body: (WindowOverlayHUD) -> Void) {
+        huds.values.forEach(body)
+    }
+
+    /// The glow for one window, created on first use. Glows unused for a minute are dropped once
+    /// more than a few exist.
+    @MainActor private func hud(for windowID: UInt32) -> WindowOverlayHUD {
+        hudLastUsed[windowID] = Date()
+        if let existing = huds[windowID] { return existing }
+        if huds.count >= 6 {
+            for (id, last) in hudLastUsed where Date().timeIntervalSince(last) > 60 && id != windowID {
+                huds[id]?.hideImmediately()
+                huds[id] = nil
+                hudLastUsed[id] = nil
+            }
+        }
+        let hud = WindowOverlayHUD()
+        lock.lock()
+        hud.enabled = hudEnabledFlag
+        lock.unlock()
+        huds[windowID] = hud
+        return hud
     }
 
     // MARK: - Menu Bar Rendering
@@ -431,8 +456,10 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
         lock.lock()
         hudEnabledFlag = on
         lock.unlock()
-        hud?.enabled = on
-        if !on { hud?.hideImmediately() }
+        forEachHUD { hud in
+            hud.enabled = on
+            if !on { hud.hideImmediately() }
+        }
         model?.glowEnabled = on
     }
 
@@ -454,7 +481,7 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
         guard let id = sender.representedObject as? String, let theme = GlowTheme.named(id) else { return }
         GlowTheme.save(theme)
         DispatchQueue.main.async { [weak self] in
-            self?.hud?.theme = theme
+            self?.forEachHUD { $0.theme = theme }
             self?.model?.themeID = theme.id
         }
     }
