@@ -2,13 +2,14 @@ import Darwin
 import Foundation
 import Security
 
-/// Who asked the daemon to do something, worked out from the kernel rather than from anything in the
-/// request.
+/// Who asked the daemon to do something: a best-effort label, not proof of identity.
 ///
 /// The socket gives the peer's process ID (`LOCAL_PEERPID`); from there we walk up the process tree to the
 /// agent that started it and read that process's launch arguments (`--model`, `--effort`, `--resume`) and
-/// code signature. A request can't choose any of this: the agent's arguments were set by whatever launched
-/// it, and a renamed or unsigned impostor shows up as such in `agentSigner`.
+/// code signature. The request's own parameters don't feed into it, but a program can still pass itself
+/// off: name an executable `codex`, start it with any `--model`, or detach from its parent so no agent shows
+/// up in the chain. `agentSigner` helps spot an unsigned or renamed copy; nothing here is checked against
+/// an allow list. Treat agent, model and effort as what the caller appears to be.
 public struct CallerIdentity: Codable, Sendable, Equatable {
     public struct Process: Codable, Sendable, Equatable {
         public let pid: Int32

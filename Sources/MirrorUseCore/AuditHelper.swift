@@ -8,8 +8,10 @@ import ServiceManagement
 @objc public protocol AuditHelperXPC {
     /// Appends one entry (an encoded `AuditEntry`) to the root-owned log.
     func append(_ entry: Data, reply: @escaping (Bool, String?) -> Void)
-    /// Verifies the root-owned log and returns `{ok, entries, lastSeq, problems, directory, tail}` as JSON.
-    func report(tail: Int, reply: @escaping (Data) -> Void)
+    /// Verifies the root-owned log and returns `{ok, entries, lastSeq, problems, directory, paused,
+    /// lastSourceSeq, signing}` as JSON. Entries themselves are never returned: the admin log is readable by
+    /// root only (`sudo mirror-use audit --admin`). `full` re-reads every file instead of using checkpoints.
+    func report(full: Bool, reply: @escaping (Data) -> Void)
 }
 
 /// A copy of the audit log that no user-level program can delete or forge, and the authority on whether
@@ -30,7 +32,10 @@ public enum AuditHelper {
     public static let label = "io.github.leizikang.iphonemirroruse.audithelper"
     public static let plistName = label + ".plist"
     public static let directory = URL(fileURLWithPath: "/Library/Application Support/MirrorUse/audit", isDirectory: true)
-    static let keyDirectory = URL(fileURLWithPath: "/Library/Application Support/MirrorUse/keys", isDirectory: true)
+    public static let keyDirectory = URL(fileURLWithPath: "/Library/Application Support/MirrorUse/keys", isDirectory: true)
+    /// The admin log is readable by root only: it holds the full text agents typed.
+    public static let logDirMode: mode_t = 0o700
+    public static let logFileMode: mode_t = 0o600
     static let logger = Logger(subsystem: AuditLog.subsystem, category: "audit-helper")
 
     // MARK: - Registration (from MirrorUse.app)
@@ -117,6 +122,32 @@ public enum AuditHelper {
         }
     }
 
+    // MARK: - Reading the admin log (`sudo mirror-use audit --admin`)
+
+    /// Verifies the admin log in full and returns it with its last `tail` entries, reading the files directly
+    /// without changing anything. Only root can read them; anyone else gets an error saying to use sudo.
+    public static func readAdminLog(tail: Int, directory: URL = AuditHelper.directory,
+                                    keyDirectory: URL = AuditHelper.keyDirectory) throws -> [String: Any] {
+        guard FileManager.default.fileExists(atPath: directory.path) else {
+            throw MirrorUseError.invalidArgument("There is no admin audit log at \(directory.path) (the admin helper has never run).")
+        }
+        guard FileManager.default.isReadableFile(atPath: directory.path),
+              (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) != nil else {
+            throw MirrorUseError.permissionDenied(
+                "The admin audit log is readable by root only, because it holds the full text agents typed. Run: sudo mirror-use audit --admin"
+            )
+        }
+        let log = AuditLog(directory: directory, keyStore: FileAuditKeyStore(directory: keyDirectory),
+                           mirrorToUnifiedLog: false, appendOnlyFiles: false)
+        let r = log.verify(full: true, saveCheckpoints: false)
+        let entries = log.tail(max(1, min(tail, 500))).compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) }
+        return [
+            "ok": r.ok, "entries": r.entries, "lastSeq": r.lastSeq, "problems": r.problems, "paused": r.paused,
+            "directory": r.directory, "keyReadable": FileManager.default.isReadableFile(atPath: keyDirectory.path),
+            "tail": entries,
+        ]
+    }
+
     // MARK: - Server (root, started by launchd)
 
     public static func runServer() -> Never {
@@ -133,8 +164,12 @@ public enum AuditHelper {
         }
         let log = AuditLog(
             directory: directory, keyStore: FileAuditKeyStore(directory: keyDirectory), mirrorToUnifiedLog: false,
-            appendOnlyFiles: true, dirMode: 0o755, fileMode: 0o644, appendFlag: UInt32(SF_APPEND)
+            appendOnlyFiles: true, dirMode: logDirMode, fileMode: logFileMode, appendFlag: UInt32(SF_APPEND)
         )
+        // Older builds made the files world-readable; the folder's new mode already blocks reading them.
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] {
+            chmod(directory.appendingPathComponent(name).path, logFileMode)
+        }
         let report = log.open(build: MirrorUseVersion.build, startEvent: "helper_start")
         if !report.ok {
             logger.fault("audit log check failed: \(report.problems.joined(separator: " "), privacy: .public)")
@@ -197,12 +232,12 @@ public enum AuditHelper {
             }
         }
 
-        func report(tail: Int, reply: @escaping (Data) -> Void) {
-            let r = log.verify()
-            let entries = log.tail(max(0, min(tail, 500))).compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) }
+        func report(full: Bool, reply: @escaping (Data) -> Void) {
+            let r = log.verify(full: full)
             var out: [String: Any] = [
                 "ok": r.ok, "entries": r.entries, "lastSeq": r.lastSeq, "problems": r.problems,
-                "directory": r.directory, "tail": entries, "paused": r.paused, "signing": signing.summary,
+                "directory": r.directory, "paused": r.paused, "signing": signing.summary,
+                "fullCheck": full, "readableBy": "root only (sudo mirror-use audit --admin)",
             ]
             if let s = r.lastSourceSeq { out["lastSourceSeq"] = s }
             reply((try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data())
@@ -265,7 +300,7 @@ public final class AuditHelperClient: @unchecked Sendable {
     public func authority(timeout: TimeInterval = 3) -> AuditAuthority {
         active = AuditHelper.expected
         guard active else { return .none }
-        guard let r = report(tail: 0, timeout: timeout) else {
+        guard let r = report(timeout: timeout) else {
             return .unreachable("the admin audit helper didn't answer")
         }
         let problems = r["problems"] as? [String] ?? []
@@ -275,15 +310,15 @@ public final class AuditHelperClient: @unchecked Sendable {
         ))
     }
 
-    /// The helper's own verification and its last `tail` entries, or nil when it can't be reached.
-    public func report(tail: Int, timeout: TimeInterval = 3) -> [String: Any]? {
+    /// The helper's own verification (no entries), or nil when it can't be reached.
+    public func report(full: Bool = false, timeout: TimeInterval = 3) -> [String: Any]? {
         guard active else { return nil }
         let done = DispatchSemaphore(value: 0)
         let box = ResultBox()
         proxy({ [weak self] error in
             self?.noteFailure(error.localizedDescription)
             done.signal()
-        })?.report(tail: tail) { data in
+        })?.report(full: full) { data in
             box.value = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             done.signal()
         }

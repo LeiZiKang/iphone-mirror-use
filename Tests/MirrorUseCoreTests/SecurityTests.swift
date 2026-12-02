@@ -291,7 +291,7 @@ final class SecurityTests: XCTestCase {
         keys.remove("hmac-key"); keys.remove("head")
         // Earlier entries still in the unified log (simulated): not a first install.
         let traced = AuditLog(directory: dir, keyStore: keys, mirrorToUnifiedLog: false, appendOnlyFiles: false,
-                              priorTraceProbe: { "unified log entry at 2026-12-02" })
+                              priorTraceProbe: { .found("unified log entry at 2026-12-02") })
         let r = traced.open(build: "t")
         XCTAssertTrue(r.paused)
         XCTAssertFalse(r.ok)
@@ -300,7 +300,7 @@ final class SecurityTests: XCTestCase {
         let dir2 = FileManager.default.temporaryDirectory.appendingPathComponent("audit-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir2) }
         let first = AuditLog(directory: dir2, keyStore: MemoryAuditKeyStore(), mirrorToUnifiedLog: false,
-                             appendOnlyFiles: false, priorTraceProbe: { nil })
+                             appendOnlyFiles: false, priorTraceProbe: { .none })
         XCTAssertFalse(first.open(build: "t").paused)
     }
 
@@ -362,6 +362,228 @@ final class SecurityTests: XCTestCase {
         XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o666)
     }
 
+    // MARK: Round 2 — unified log search that didn't finish
+
+    func testUnifiedLogSearchOnlyCountsAFinishedSearchAsEmpty() {
+        let finished = Data(#"{"count":0,"finished":1}"#.utf8)
+        XCTAssertEqual(AuditLog.parseUnifiedLogSearch(finished, exitStatus: 0, timedOut: false), .none)
+        if case .unknown = AuditLog.parseUnifiedLogSearch(Data(), exitStatus: 0, timedOut: false) {} else {
+            XCTFail("no closing record: the search didn't finish")
+        }
+        if case .unknown = AuditLog.parseUnifiedLogSearch(Data(), exitStatus: 15, timedOut: true, timeout: 90) {} else {
+            XCTFail("timeout is not 'nothing found'")
+        }
+        if case .unknown = AuditLog.parseUnifiedLogSearch(finished, exitStatus: 1, timedOut: false) {} else {
+            XCTFail("a failed log process is not 'nothing found'")
+        }
+        let hit = Data((#"{"eventMessage":"seq=3 event=request","timestamp":"2026-12-02 10:00:00.1-0500"}"# + "\n").utf8)
+        if case .found = AuditLog.parseUnifiedLogSearch(hit, exitStatus: 15, timedOut: true) {} else {
+            XCTFail("a trace found before the timeout still counts")
+        }
+    }
+
+    func testUnfinishedTraceSearchStartsPaused() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("audit-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = MemoryAuditKeyStore()
+        let log = AuditLog(directory: dir, keyStore: keys, mirrorToUnifiedLog: false, appendOnlyFiles: false,
+                           priorTraceProbe: { .unknown("took longer than 90 s") })
+        let r = log.open(build: "t")
+        XCTAssertTrue(r.paused)
+        XCTAssertTrue(r.ok, "not tampering, just unconfirmed")
+        XCTAssertTrue(r.pauseReasons.joined().contains("90 s"))
+        // The pause is recorded, so the next start (files and key now present) stays paused.
+        let next = AuditLog(directory: dir, keyStore: keys, mirrorToUnifiedLog: false, appendOnlyFiles: false)
+        XCTAssertTrue(next.open(build: "t").paused)
+    }
+
+    // MARK: Round 2 — checkpoints keep verification flat
+
+    private func dayLog(_ dir: URL, _ keys: MemoryAuditKeyStore, day: String) -> AuditLog {
+        let log = AuditLog(directory: dir, keyStore: keys, mirrorToUnifiedLog: false, appendOnlyFiles: false)
+        log.dayProvider = { day }
+        return log
+    }
+
+    func testFinishedDaysAreTakenFromCheckpoints() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("audit-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = MemoryAuditKeyStore()
+        let d1 = dayLog(dir, keys, day: "2026-11-01")
+        d1.open(build: "t")
+        d1.append(entry("request"))
+        d1.append(entry("stop_pressed")) // paused at the end of day 1
+        let d2 = dayLog(dir, keys, day: "2026-11-02")
+        XCTAssertTrue(d2.open(build: "t").paused)
+        d2.append(entry("request"))
+        let d3 = dayLog(dir, keys, day: "2026-11-03")
+        let first = d3.open(build: "t")
+        XCTAssertTrue(first.paused, "pause carried across files and checkpoints")
+        XCTAssertTrue(first.ok, first.problems.joined())
+
+        // Day 2 was still the newest file when day 3 opened; the first check after that records it.
+        XCTAssertEqual(d3.verify().filesRead, 2)
+        // From now on day 1 and day 2 come from checkpoints; only day 3 is read.
+        let quick = d3.verify()
+        XCTAssertTrue(quick.ok, quick.problems.joined())
+        XCTAssertTrue(quick.paused)
+        XCTAssertEqual(quick.filesRead, 1)
+        XCTAssertEqual(quick.filesFromCheckpoint, 2)
+        XCTAssertEqual(quick.entries, d3.verify(full: true).entries)
+
+        // A resume on day 3 clears it; a later start agrees.
+        d3.append(AuditEntry(seq: 0, time: "", event: "resume", prev: "", caller: .person, daemonPid: 1, daemonBuild: "t"))
+        XCTAssertFalse(dayLog(dir, keys, day: "2026-11-04").open(build: "t").paused)
+    }
+
+    func testCheckpointsDontHideBrokenChains() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("audit-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = MemoryAuditKeyStore()
+        dayLog(dir, keys, day: "2026-11-01").open(build: "t")
+        dayLog(dir, keys, day: "2026-11-02").open(build: "t")
+        let d3 = dayLog(dir, keys, day: "2026-11-03")
+        d3.open(build: "t")
+        XCTAssertTrue(d3.verify().ok)
+        // Deleting a finished day breaks the link between its neighbours.
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("audit-2026-11-02.log"))
+        XCTAssertFalse(d3.verify().ok)
+    }
+
+    func testChangedSizeOrForgedCheckpointMeansReadingAgain() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("audit-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = MemoryAuditKeyStore()
+        let d1 = dayLog(dir, keys, day: "2026-11-01")
+        d1.open(build: "t")
+        d1.append(entry("request"))
+        let d2 = dayLog(dir, keys, day: "2026-11-02")
+        d2.open(build: "t")
+        XCTAssertTrue(d2.verify().ok)
+        // Cutting the last line off day 1 changes its size: it is read again and the break is found.
+        let f1 = dir.appendingPathComponent("audit-2026-11-01.log")
+        let lines = try String(contentsOf: f1, encoding: .utf8).split(separator: "\n")
+        try (lines.dropLast().joined(separator: "\n") + "\n").write(to: f1, atomically: true, encoding: .utf8)
+        XCTAssertFalse(d2.verify().ok)
+
+        // A checkpoint file not signed with the key is ignored (everything is read).
+        let dir2 = FileManager.default.temporaryDirectory.appendingPathComponent("audit-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir2) }
+        let k2 = MemoryAuditKeyStore()
+        dayLog(dir2, k2, day: "2026-11-01").open(build: "t")
+        let e2 = dayLog(dir2, k2, day: "2026-11-02")
+        e2.open(build: "t")
+        _ = e2.verify()
+        let cp = dir2.appendingPathComponent("checkpoints")
+        var text = try String(contentsOf: cp, encoding: .utf8)
+        text = String(repeating: "0", count: 64) + text.drop { $0 != "\n" }
+        try text.write(to: cp, atomically: true, encoding: .utf8)
+        XCTAssertEqual(e2.verify().filesFromCheckpoint, 0)
+    }
+
+    func testFullVerifyFindsAnEditThatKeepsTheSize() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("audit-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keys = MemoryAuditKeyStore()
+        let d1 = dayLog(dir, keys, day: "2026-11-01")
+        d1.open(build: "t")
+        d1.append(entry("request"))
+        let d2 = dayLog(dir, keys, day: "2026-11-02")
+        d2.open(build: "t")
+        _ = d2.verify()
+        let f1 = dir.appendingPathComponent("audit-2026-11-01.log")
+        let edited = try String(contentsOf: f1, encoding: .utf8).replacingOccurrences(of: "\"click\"", with: "\"swipe\"")
+        try edited.write(to: f1, atomically: true, encoding: .utf8)
+        XCTAssertTrue(d2.verify().ok, "quick check trusts the finished file's checkpoint (documented)")
+        XCTAssertFalse(d2.verify(full: true).ok, "--verify reads every line")
+    }
+
+    // MARK: Round 2 — helper keeps the last source sequence
+
+    func testHelperStartDoesntEraseLastSourceSequence() throws {
+        let (log, dir, keys) = makeLog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        log.open(build: "helper", startEvent: "helper_start")
+        var e = entry("request")
+        e.sourceSeq = 17
+        try log.write(e)
+        // The helper restarts: its own helper_start entry has no source sequence.
+        let restarted = AuditLog(directory: dir, keyStore: keys, mirrorToUnifiedLog: false, appendOnlyFiles: false)
+        let r = restarted.open(build: "helper", startEvent: "helper_start")
+        XCTAssertEqual(r.lastSourceSeq, 17)
+        XCTAssertEqual(restarted.verify().lastSourceSeq, 17)
+    }
+
+    // MARK: Round 2 — paused means no app information
+
+    func testStatusAndDiscoveryAreRefusedWhilePaused() async throws {
+        let sink = PausedSink()
+        let engine = MirrorEngine(modeName: "test", activitySink: sink, audit: nil)
+        for method in ["status", "apps_discover", "apps_list"] {
+            let resp = await engine.dispatch(DaemonRequest(method: method))
+            XCTAssertFalse(resp.ok, method)
+            XCTAssertTrue(resp.error?.contains("paused") == true, "\(method): \(resp.error ?? "")")
+        }
+        // `health` (used by doctor) still answers, without app or window details.
+        let health = await engine.dispatch(DaemonRequest(method: "health"))
+        XCTAssertTrue(health.ok)
+        let obj = try XCTUnwrap(try JSONSerialization.jsonObject(with: XCTUnwrap(health.resultJSON)) as? [String: Any])
+        XCTAssertEqual(obj["paused"] as? Bool, true)
+        XCTAssertNotNil(obj["permissions"])
+        XCTAssertNil(obj["window"])
+    }
+
+    func testDiscoveryLeavesOutProtectedApps() {
+        func app(_ name: String, _ bid: String) -> DiscoveredAppEntry {
+            DiscoveredAppEntry(name: name, bundleId: bid, pid: 1, windowTitle: "secret title", windowID: 1,
+                               frame: RectDTO(x: 0, y: 0, width: 300, height: 300), isIOSWrapper: false, registeredAs: nil)
+        }
+        let kept = ProtectedApps.withoutProtected([
+            app("Terminal", "com.apple.Terminal"), app("Xcode", "com.apple.dt.Xcode"), app("Keychain Access", "com.apple.keychainaccess"),
+        ])
+        XCTAssertEqual(kept.map(\.name), ["Xcode"])
+    }
+
+    // MARK: Round 2 — password fields and the admin log's readers
+
+    func testPasswordFieldTypingIsLoggedAsLengthOnly() throws {
+        let fill = try JSONSerialization.data(withJSONObject: ["app": "x", "target": "@3", "text": "hunter2"])
+        let s = try XCTUnwrap(AuditLog.summarize(params: fill, passwordField: true))
+        XCTAssertFalse(s.contains("hunter2"))
+        XCTAssertTrue(s.contains("typed 7 characters into a password field"))
+        let batch = try JSONSerialization.data(withJSONObject: ["actions": [["op": "type", "text": "s3cret!"], ["op": "click", "target": "@1"]]])
+        let b = try XCTUnwrap(AuditLog.summarize(params: batch, passwordField: true))
+        XCTAssertFalse(b.contains("s3cret"))
+        // Anywhere else the full text is kept (the person wants to read it).
+        XCTAssertTrue(try XCTUnwrap(AuditLog.summarize(params: fill)).contains("hunter2"))
+        XCTAssertTrue(AccessibilityText.isSecureTextField(role: "AXTextField", subrole: "AXSecureTextField"))
+        XCTAssertTrue(AccessibilityText.isSecureTextField(role: "AXSecureTextField", subrole: nil))
+        XCTAssertFalse(AccessibilityText.isSecureTextField(role: "AXTextField", subrole: nil))
+        XCTAssertEqual(AccessibilitySnapshot.roleName("AXTextField", subrole: "AXSecureTextField"), "password")
+    }
+
+    func testAdminLogIsRootOnlyAndUnreadableLogSaysSudo() throws {
+        XCTAssertEqual(AuditHelper.logDirMode & 0o077, 0, "no group or other access to the admin log folder")
+        XCTAssertEqual(AuditHelper.logFileMode & 0o077, 0)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("admin-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { chmod(dir.path, 0o700); try? FileManager.default.removeItem(at: dir) }
+        chmod(dir.path, 0o000)
+        XCTAssertThrowsError(try AuditHelper.readAdminLog(tail: 5, directory: dir, keyDirectory: dir)) { error in
+            XCTAssertTrue("\(error)".contains("sudo mirror-use audit --admin"), "\(error)")
+        }
+        chmod(dir.path, 0o700)
+        // Readable (as root would be): verifies and returns entries without writing anything.
+        let log = AuditLog(directory: dir, keyStore: FileAuditKeyStore(directory: dir.appendingPathComponent("keys")),
+                           mirrorToUnifiedLog: false, appendOnlyFiles: false)
+        log.open(build: "t", startEvent: "helper_start")
+        let before = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
+        let out = try AuditHelper.readAdminLog(tail: 5, directory: dir, keyDirectory: dir.appendingPathComponent("keys"))
+        XCTAssertEqual(out["ok"] as? Bool, true)
+        XCTAssertEqual((out["tail"] as? [Any])?.count, 1)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted(), before)
+    }
+
     func testParamsAreShortened() {
         let long = String(repeating: "a", count: 900)
         let s = AuditLog.summarize(params: try? JSONSerialization.data(withJSONObject: ["text": long, "app": "x"]))
@@ -376,4 +598,13 @@ private final class FailureBox: @unchecked Sendable {
     private var items: [String] = []
     func add(_ s: String) { lock.lock(); items.append(s); lock.unlock() }
     var count: Int { lock.lock(); defer { lock.unlock() }; return items.count }
+}
+
+private final class PausedSink: ActivitySink, @unchecked Sendable {
+    func isPaused() -> Bool { true }
+    func setPaused(_ paused: Bool) {}
+    func handleActivity(_ event: ActivityEvent) {}
+    func currentHUDState() -> HUDStateResponse {
+        HUDStateResponse(paused: true, hudEnabled: true, activeApp: nil, activeAction: nil, recent: [])
+    }
 }

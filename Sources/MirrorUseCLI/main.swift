@@ -247,7 +247,14 @@ struct MirrorUseCLIApp {
             // Verified by the daemon (only it can read the log's key). `--tail N` shows the last N entries.
             var tail = 20
             if let i = args.firstIndex(of: "--tail"), i + 1 < args.count, let n = Int(args[i + 1]) { tail = n }
-            let data = try await executor.call(method: "audit", params: ["tail": tail])
+            if args.contains("--admin") {
+                // Read straight from the root-only files (no daemon involved): needs sudo.
+                let out = try AuditHelper.readAdminLog(tail: tail)
+                printPrettyData(try JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes]))
+                return
+            }
+            struct AuditParams: Encodable { let tail: Int; let full: Bool }
+            let data = try await executor.call(method: "audit", params: AuditParams(tail: tail, full: args.contains("--verify")))
             printPrettyData(data)
 
         case "pause", "resume":
@@ -322,16 +329,20 @@ struct MirrorUseCLIApp {
         case "doctor":
             let appInstalled = FileManager.default.fileExists(atPath: SocketTransport.defaultAppBundlePath)
             let daemonAlive = SocketTransport.isDaemonAlive(socketPath: socketPath)
-            let data = try await executor.call(method: "status", params: StatusRequest(app: appTarget))
-            let status = try decoder.decode(StatusResponse.self, from: data)
+            // `health` works while paused; `status` (app and screen details) doesn't.
+            let healthData = try await executor.call(method: "health", params: nil as [String: String]?)
+            let health = (try? JSONSerialization.jsonObject(with: healthData) as? [String: Any]) ?? [:]
+            let perms = health["permissions"] as? [String: Bool] ?? [:]
+            let paused = health["paused"] as? Bool ?? false
             print("iphone-mirror-use doctor (v\(MirrorUseVersion.current), build \(MirrorUseVersion.buildStamp))")
             print("  Host app bundle : \(SocketTransport.defaultAppBundlePath) [\(appInstalled ? "installed" : "missing - run ./scripts/build-app.sh")]")
             print("  Daemon socket   : \(socketPath) [\(daemonAlive ? "running" : "stopped")]")
+            print("  Daemon build    : \(health["build"] as? String ?? "unknown")")
             print("  Apps registry   : \(AppRegistry.configURL.path) [\(AppRegistry.load().apps.count) apps]")
-            print("  Execution mode  : \(status.mode)")
-            print("  Accessibility   : \(status.permissions.accessibility ? "GRANTED" : "MISSING")")
-            print("  PostEvent       : \(status.permissions.postEvent ? "GRANTED" : "MISSING")")
-            print("  Screen Recording: \(status.permissions.screenRecording ? "GRANTED" : "MISSING")")
+            print("  Execution mode  : \(health["mode"] as? String ?? "unknown")")
+            print("  Accessibility   : \(perms["accessibility"] == true ? "GRANTED" : "MISSING")")
+            print("  PostEvent       : \(perms["postEvent"] == true ? "GRANTED" : "MISSING")")
+            print("  Screen Recording: \(perms["screenRecording"] == true ? "GRANTED" : "MISSING")")
             // Asked through the daemon: it is the process registered with launchd.
             if daemonAlive,
                let data = try? await executor.call(method: "audit", params: ["tail": 1]),
@@ -349,12 +360,18 @@ struct MirrorUseCLIApp {
                 if obj["paused"] as? Bool == true { print("  Paused          : yes (only the person can resume, from the menu bar or window)") }
                 if let advice = admin?["advice"] as? String { print("  Hint            : \(advice)") }
             }
-            print("  Target app      : \(status.appName) (\(status.appId)) -> \(status.running ? "running" : "NOT RUNNING") (state=\(status.screenState.rawValue))")
-            if let win = status.window {
-                print("  Window          : id=\(win.windowID) pid=\(win.pid) frame=(\(Int(win.frame.x)),\(Int(win.frame.y)) \(Int(win.frame.width))x\(Int(win.frame.height))) scale=\(win.backingScale) frontmost=\(win.isFrontmost)")
-            }
-            if let hint = status.stateHint {
-                print("  Hint            : \(hint)")
+            if paused {
+                print("  Target app      : not shown while MirrorUse is paused (only the person can resume it)")
+            } else {
+                let data = try await executor.call(method: "status", params: StatusRequest(app: appTarget))
+                let status = try decoder.decode(StatusResponse.self, from: data)
+                print("  Target app      : \(status.appName) (\(status.appId)) -> \(status.running ? "running" : "NOT RUNNING") (state=\(status.screenState.rawValue))")
+                if let win = status.window {
+                    print("  Window          : id=\(win.windowID) pid=\(win.pid) frame=(\(Int(win.frame.x)),\(Int(win.frame.y)) \(Int(win.frame.width))x\(Int(win.frame.height))) scale=\(win.backingScale) frontmost=\(win.isFrontmost)")
+                }
+                if let hint = status.stateHint {
+                    print("  Hint            : \(hint)")
+                }
             }
 
         case "status":
@@ -844,7 +861,9 @@ struct MirrorUseCLIApp {
           mirror-use pack run <id> <recipe> [--param k=v]  Run a parameterized recipe from a pack
           mirror-use pack learn <id> "<tip>"            Save a newly discovered tip into a user pack
           mirror-use pause | hud                        Stop all agents (only the person resumes) or inspect the glow state
-          mirror-use audit [--tail N]                   Check the audit log's integrity and show its last entries
+          mirror-use audit [--tail N] [--verify]        Check the audit log and show its last entries (--verify re-reads
+                                                        every file instead of trusting finished days' checkpoints)
+          sudo mirror-use audit --admin [--tail N]      Read the admin (root-only) copy
                                                         (doctor also shows the install location and signing)
           mirror-use daemon-start | daemon-stop         Manage persistent MirrorUse.app background daemon
           mirror-use window                             Open the MirrorUse window (status, permissions, settings)

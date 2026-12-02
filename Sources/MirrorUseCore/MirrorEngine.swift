@@ -39,6 +39,34 @@ public final class MirrorEngine: @unchecked Sendable {
 
     /// Who sent the request being handled, as the daemon read it from the socket.
     @TaskLocal public static var caller: CallerIdentity?
+    /// The request types into a Mac password field: the glow and the log show only the length.
+    @TaskLocal static var passwordInput = false
+
+    /// Whether a typing request goes into a password field, as far as Accessibility can tell: the target Mac
+    /// app's focused element is one, or the request targets an `@ref` the last snapshot read as `password`.
+    /// iPhone Mirroring can't tell (it's a video of the phone), so this is always false there.
+    func typesIntoPasswordField(_ req: DaemonRequest) -> Bool {
+        guard ["type", "fill", "batch", "pack_run"].contains(req.method), let p = req.paramsJSON,
+              let obj = try? JSONSerialization.jsonObject(with: p) as? [String: Any] else { return false }
+        let (appPart, _) = WindowLocator.splitWindowSelector(obj["app"] as? String)
+        guard let target = try? AppRegistry.resolve(appPart), target.kind != .iphoneMirroring,
+              let app = WindowLocator.runningApplication(for: target) else { return false }
+        if AccessibilityText.focusedIsSecure(pid: app.processIdentifier) { return true }
+        var refs: [String] = []
+        if let t = obj["target"] as? String { refs.append(t) }
+        if let steps = obj["actions"] as? [[String: Any]] { refs += steps.compactMap { $0["target"] as? String } }
+        refs = refs.filter { $0.hasPrefix("@") }
+        guard !refs.isEmpty else { return false }
+        stateLock.lock()
+        let stores = snapshotStores.filter { $0.key == target.id || $0.key.hasPrefix(target.id + "@") }.map(\.value)
+        stateLock.unlock()
+        return refs.contains { ref in stores.contains { (try? $0.resolve(target: ref))?.role == "password" } }
+    }
+
+    /// What the glow shows for typed text.
+    static func typedDetail(_ text: String) -> String {
+        passwordInput ? "\(text.count) characters (password field)" : text
+    }
 
     /// Methods too frequent and harmless to log (health checks and the glow's own state).
     static let unaudited: Set<String> = ["ping", "hud_state"]
@@ -230,7 +258,8 @@ public final class MirrorEngine: @unchecked Sendable {
 
     public func listApps() -> [AppStatusEntry] {
         let reg = AppRegistry.load()
-        return reg.apps.map { cfg in
+        // apps.json can be edited by hand: never report a protected app's windows.
+        return reg.apps.filter { !ProtectedApps.isProtected(bundleID: $0.bundleId, appName: $0.name) }.map { cfg in
             let running = WindowLocator.runningApplication(for: cfg) != nil
             let win = try? WindowLocator.locateWindow(for: cfg)
             return AppStatusEntry(
@@ -248,7 +277,7 @@ public final class MirrorEngine: @unchecked Sendable {
     }
 
     public func discoverApps() -> [DiscoveredAppEntry] {
-        AppRegistry.discoverRunningApps()
+        ProtectedApps.withoutProtected(AppRegistry.discoverRunningApps())
     }
 
     public func status(app: String? = nil, checkScreenState: Bool = true) async -> StatusResponse {
@@ -272,6 +301,13 @@ public final class MirrorEngine: @unchecked Sendable {
             )
         }
 
+        if ProtectedApps.isProtected(bundleID: target.bundleId, appName: target.name) {
+            return StatusResponse(
+                mode: modeName, appId: target.id, appName: target.name, running: false, screenState: .unknown,
+                stateHint: ProtectedApps.refusal(target.name).localizedDescription, window: nil, permissions: perms,
+                homeIndicatorSafeMaxY: nil, activeSnapshotId: 0
+            )
+        }
         let currentStore = store(for: target.id)
         guard WindowLocator.runningApplication(for: target) != nil else {
             return StatusResponse(
@@ -722,7 +758,7 @@ public final class MirrorEngine: @unchecked Sendable {
             x: resolved.normalized ? resolved.x * win.frame.width : resolved.x,
             y: resolved.normalized ? resolved.y * win.frame.height : resolved.y
         )
-        emitActivity(window: win, action: "fill", detail: request.text, clickPoint: localPt, phase: "start")
+        emitActivity(window: win, action: "fill", detail: Self.typedDetail(request.text), clickPoint: localPt, phase: "start")
 
         let typeRequest = TypeRequest(
             app: request.app,
@@ -785,7 +821,7 @@ public final class MirrorEngine: @unchecked Sendable {
             observe: request.observe,
             screenshotOptions: request.screenshotOptions
         )
-        emitActivity(window: win, action: "fill", detail: request.text, phase: "finish", elapsedMs: finalReceipt.elapsedMs)
+        emitActivity(window: win, action: "fill", detail: Self.typedDetail(request.text), phase: "finish", elapsedMs: finalReceipt.elapsedMs)
         // Mac apps were already checked by reading the field back through Accessibility.
         return target.kind == .iphoneMirroring ? checkTypedTextVisible(request.text, in: finalReceipt) : finalReceipt
     }
@@ -839,7 +875,7 @@ public final class MirrorEngine: @unchecked Sendable {
         try ensureNotPaused()
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (target, win) = try resolveTarget(request.app)
-        emitActivity(window: win, action: "type", detail: request.text, phase: "start")
+        emitActivity(window: win, action: "type", detail: Self.typedDetail(request.text), phase: "start")
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (await captureBefore(win)) : nil
         let receipt = target.kind == .iphoneMirroring
             ? try BackgroundInput.typeText(window: win, request: request)
@@ -855,7 +891,7 @@ public final class MirrorEngine: @unchecked Sendable {
             observe: request.observe,
             screenshotOptions: request.screenshotOptions
         )
-        emitActivity(window: win, action: "type", detail: request.text, phase: "finish", elapsedMs: finalReceipt.elapsedMs)
+        emitActivity(window: win, action: "type", detail: Self.typedDetail(request.text), phase: "finish", elapsedMs: finalReceipt.elapsedMs)
         if target.kind == .iphoneMirroring, finalReceipt.snapshot == nil {
             // iPhone Mirroring gives no way to read a field back, and keystrokes into an unfocused field or
             // the phone's pinyin keyboard still "succeed". Check the screen so the agent isn't misled.
@@ -1349,13 +1385,14 @@ public final class MirrorEngine: @unchecked Sendable {
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             .flatMap { $0["app"] as? String }
         let t0 = DispatchTime.now().uptimeNanoseconds
+        let password = typesIntoPasswordField(req)
         if audited, let audit {
             // Written before anything happens, so even an action that never returns leaves a trace. A request
             // that can't be recorded doesn't run, and the daemon pauses (`onWriteFailure`).
             do {
                 try audit.write(AuditEntry(
                     seq: 0, time: "", event: "request", prev: "", requestId: req.id, method: req.method, app: app,
-                    params: AuditLog.summarize(params: req.paramsJSON), caller: caller,
+                    params: AuditLog.summarize(params: req.paramsJSON, passwordField: password), caller: caller,
                     daemonPid: getpid(), daemonBuild: MirrorUseVersion.build
                 ))
             } catch {
@@ -1368,10 +1405,12 @@ public final class MirrorEngine: @unchecked Sendable {
         }
         let open = OpenActivities()
         let resp = await Self.$caller.withValue(caller) {
+            await Self.$passwordInput.withValue(password) {
             await Self.$openActivities.withValue(open) {
                 await LaneGate.shared.run(laneKeys(method: req.method, paramsJSON: req.paramsJSON)) {
                     await dispatchUnlocked(req)
                 }
+            }
             }
         }
         if audited {
@@ -1393,9 +1432,11 @@ public final class MirrorEngine: @unchecked Sendable {
 
     /// Everything that reads or operates an app. Stop blocks all of it, reads included: after Stop no agent
     /// should still be looking at the person's apps.
+    /// `status`, `apps_list` and `apps_discover` are included: they show which apps run, their window titles
+    /// and (iPhone) what is on screen. `health` stays available so `doctor` can still show permissions.
     static let appMethods: Set<String> = [
         "snapshot", "screenshot", "ocr", "click", "fill", "swipe", "scroll", "type", "key", "menu",
-        "click_text", "wait_text", "wait_change", "batch", "pack_run",
+        "click_text", "wait_text", "wait_change", "batch", "pack_run", "status", "apps_list", "apps_discover",
     ]
 
     private func dispatchUnlocked(_ req: DaemonRequest) async -> DaemonResponse {
@@ -1413,6 +1454,17 @@ public final class MirrorEngine: @unchecked Sendable {
                 let trusted = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
                 let screen = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
                 let data = try encoder.encode(["accessibility": trusted, "screenRecording": screen])
+                return DaemonResponse(id: req.id, ok: true, resultJSON: data)
+            case "health":
+                // Allowed while paused: no app, window or screen content, only MirrorUse's own state.
+                var out: [String: Any] = [
+                    "version": MirrorUseVersion.current, "build": MirrorUseVersion.buildStamp, "mode": modeName,
+                    "paused": activitySink?.isPaused() == true,
+                ]
+                let perms = WindowLocator.permissions()
+                out["permissions"] = ["accessibility": perms.accessibility, "postEvent": perms.postEvent,
+                                      "screenRecording": perms.screenRecording]
+                let data = try JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])
                 return DaemonResponse(id: req.id, ok: true, resultJSON: data)
             case "ping":
                 let data = try encoder.encode(["pong": MirrorUseVersion.current])
@@ -1459,7 +1511,9 @@ public final class MirrorEngine: @unchecked Sendable {
                 let params = req.paramsJSON.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
                 guard let audit else { throw MirrorUseError.invalidArgument("This process keeps no audit log.") }
                 let count = max(1, min(params["tail"] as? Int ?? 20, 500))
-                let report = audit.verify()
+                // Quick by default (checkpoints for finished day files); `--verify` re-reads everything.
+                let full = params["full"] as? Bool ?? false
+                let report = audit.verify(full: full)
                 let entries = audit.tail(count).compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) }
                 var admin: [String: Any] = ["status": AuditHelper.status]
                 let install = InstallTrust.evaluateCurrent()
@@ -1471,8 +1525,9 @@ public final class MirrorEngine: @unchecked Sendable {
                 admin["sentThisSession"] = client.sent
                 admin["failedThisSession"] = client.failed
                 if let e = client.lastError { admin["lastError"] = e }
-                if let r = client.report(tail: min(count, 5)) { admin["log"] = r }
+                if let r = client.report(full: full, timeout: full ? 120 : 3) { admin["log"] = r }
                 let out: [String: Any] = [
+                    "fullCheck": full, "filesRead": report.filesRead ?? 0, "filesFromCheckpoint": report.filesFromCheckpoint ?? 0,
                     "ok": report.ok, "entries": report.entries, "lastSeq": report.lastSeq, "problems": report.problems,
                     "paused": report.paused, "directory": report.directory, "tail": entries, "adminProtectedLog": admin,
                 ]

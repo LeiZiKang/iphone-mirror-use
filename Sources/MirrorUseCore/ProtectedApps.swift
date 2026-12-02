@@ -40,6 +40,11 @@ public enum ProtectedApps {
         return false
     }
 
+    /// Discovery results without protected apps (their names, windows and titles aren't shown to agents).
+    public static func withoutProtected(_ entries: [DiscoveredAppEntry]) -> [DiscoveredAppEntry] {
+        entries.filter { !isProtected(bundleID: $0.bundleId, appName: $0.name) }
+    }
+
     static func refusal(_ app: String) -> MirrorUseError {
         .permissionDenied(
             "\(app) is protected: agents can't read or operate it through MirrorUse (it holds secrets, shell access, agent permissions, network protection or MirrorUse's own controls). Ask the person to do this step."

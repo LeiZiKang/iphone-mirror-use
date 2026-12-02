@@ -171,14 +171,27 @@ public final class AuditLog: @unchecked Sendable {
         public var binaryReplaced: String? = nil
         /// User-log sequence number of the last entry in this log that came from a user log (helper copy only).
         public var lastSourceSeq: Int? = nil
+        /// How `verify` got there: files read line by line, and finished files taken from checkpoints.
+        public var filesRead: Int? = nil
+        public var filesFromCheckpoint: Int? = nil
     }
 
     /// Events after which MirrorUse stays paused until a `resume` (recorded only after the person's
     /// Touch ID or password).
     public static let pausingEvents: Set<String> = [
         "pause", "stop_pressed", "tamper_detected", "binary_replaced", "audit_write_failed", "helper_unreachable",
+        "integrity_unconfirmed",
     ]
     public static let resumingEvents: Set<String> = ["resume"]
+
+    /// What a search for an earlier MirrorUse log found.
+    public enum PriorTrace: Sendable, Equatable {
+        case found(String)
+        /// The search finished and found nothing: a first install.
+        case none
+        /// The search couldn't finish (timeout, error): nothing is known, so MirrorUse starts paused.
+        case unknown(String)
+    }
 
     public let directory: URL
     private let keyStore: AuditKeyStore
@@ -194,8 +207,10 @@ public final class AuditLog: @unchecked Sendable {
     /// Called (outside the lock) when an entry couldn't be written; the daemon pauses and alerts.
     public var onWriteFailure: (@Sendable (String) -> Void)?
     /// Looks for traces of an earlier MirrorUse log outside the files and the Keychain (the unified log),
-    /// used when both are empty. Returns a description of what it found, or nil.
-    private let priorTraceProbe: (@Sendable () -> String?)?
+    /// used when both are empty.
+    private let priorTraceProbe: (@Sendable () -> PriorTrace)?
+    /// Today's file name part (tests replace it to write several days).
+    var dayProvider: @Sendable () -> String = { AuditLog.day() }
     private let logger = Logger(subsystem: AuditLog.subsystem, category: "audit")
     private let lock = NSLock()
     private var key: SymmetricKey?
@@ -211,7 +226,7 @@ public final class AuditLog: @unchecked Sendable {
                 mirrorToUnifiedLog: Bool = true, appendOnlyFiles: Bool = true,
                 dirMode: mode_t = 0o700, fileMode: mode_t = 0o600, appendFlag: UInt32 = UInt32(UF_APPEND),
                 onAppend: (@Sendable (AuditEntry) -> Void)? = nil,
-                priorTraceProbe: (@Sendable () -> String?)? = nil) {
+                priorTraceProbe: (@Sendable () -> PriorTrace)? = nil) {
         self.directory = directory
         self.keyStore = keyStore
         self.mirrorToUnifiedLog = mirrorToUnifiedLog
@@ -242,6 +257,7 @@ public final class AuditLog: @unchecked Sendable {
 
         var problems: [String] = []
         var reasons: [String] = []
+        var unconfirmed: String?
         let hasFiles = !logFiles().isEmpty
         var keyWasMissing = false
         if let k = keyStore.load("hmac-key"), k.count == 32 {
@@ -255,7 +271,7 @@ public final class AuditLog: @unchecked Sendable {
             }
             if hasFiles { problems.append("The log's key is missing from the Keychain, so existing entries can't be checked.") }
         }
-        let scan = scanLocked()
+        let scan = scanLocked(full: false)
         problems += scan.problems
         seq = scan.lastSeq
         lastHash = scan.lastHash
@@ -277,8 +293,15 @@ public final class AuditLog: @unchecked Sendable {
         case .none:
             // Files and Keychain both empty looks like a first install. Look for traces an earlier MirrorUse
             // left where a user-level program can't erase them, so wiping both isn't a silent reset.
-            if !hasFiles && keyWasMissing, let trace = priorTraceProbe?() {
-                problems.append("The log files and its Keychain items are gone, but MirrorUse ran here before (\(trace)): they were deleted.")
+            if !hasFiles && keyWasMissing, let probe = priorTraceProbe {
+                switch probe() {
+                case let .found(trace):
+                    problems.append("The log files and its Keychain items are gone, but MirrorUse ran here before (\(trace)): they were deleted.")
+                case let .unknown(why):
+                    unconfirmed = "The log files and its Keychain items are missing, and the search for an earlier log didn't finish (\(why)), so this can't be confirmed as a first install."
+                case .none:
+                    break
+                }
             }
         case let .unreachable(why):
             reasons.append("The admin audit helper is installed but didn't answer (\(why)), so the pause state can't be checked.")
@@ -312,6 +335,11 @@ public final class AuditLog: @unchecked Sendable {
                               binary: binaryHash))
             reasons.append("MirrorUse was replaced (\(replaced)).")
         }
+        if let unconfirmed {
+            append(AuditEntry(seq: 0, time: "", event: "integrity_unconfirmed", prev: "", caller: nil, ok: false,
+                              daemonPid: getpid(), daemonBuild: build, note: unconfirmed))
+            reasons.append(unconfirmed)
+        }
         if case .unreachable = authority {
             append(AuditEntry(seq: 0, time: "", event: "helper_unreachable", prev: "", caller: nil, ok: false,
                               daemonPid: getpid(), daemonBuild: build, note: reasons.last))
@@ -327,10 +355,16 @@ public final class AuditLog: @unchecked Sendable {
         return report
     }
 
-    /// Re-checks the whole log against the key and the Keychain head (for `mirror-use audit --verify`).
-    public func verify() -> Report {
+    /// Checks the log against the key and the Keychain head.
+    ///
+    /// Quick (default): each finished day file that was verified before is taken from its signed checkpoint
+    /// when its size and its link to the previous file still match; only the newest file and changed files
+    /// are read. Time stays flat as history grows. `full: true` re-reads every line (`mirror-use audit
+    /// --verify`): only it notices an older file edited in place without changing its size.
+    public func verify(full: Bool = false, saveCheckpoints: Bool = true) -> Report {
         lock.lock(); defer { lock.unlock() }
-        let scan = scanLocked()
+        if key == nil, let k = keyStore.load("hmac-key"), k.count == 32 { key = SymmetricKey(data: k) }
+        let scan = scanLocked(full: full, saveCheckpoints: saveCheckpoints)
         var problems = scan.problems
         if let head = keyStore.load("head").flatMap({ String(data: $0, encoding: .utf8) }), !scan.hashes.contains(head) {
             problems.append("The last entry recorded in the Keychain is missing from the files.")
@@ -338,15 +372,16 @@ public final class AuditLog: @unchecked Sendable {
         var report = Report(ok: problems.isEmpty, entries: scan.count, lastSeq: scan.lastSeq, problems: problems,
                             paused: scan.paused, directory: directory.path)
         report.lastSourceSeq = scan.lastSourceSeq
+        report.filesRead = scan.filesRead
+        report.filesFromCheckpoint = scan.filesFromCheckpoint
         return report
     }
 
-    private struct Scan {
+    /// The chain state after some entries: what a checkpoint keeps for a finished file.
+    struct ChainState: Codable, Equatable {
         var count = 0
         var lastSeq = 0
         var lastHash = "genesis"
-        var hashes: Set<String> = []
-        var problems: [String] = []
         var paused = false
         var pausedBy: String?
         var lastBinary: String?
@@ -354,47 +389,127 @@ public final class AuditLog: @unchecked Sendable {
         var lastSourceSeq: Int?
     }
 
-    private func scanLocked() -> Scan {
+    /// A verified, finished day file.
+    struct FileCheckpoint: Codable, Equatable {
+        var name: String
+        var size: Int
+        /// The hash the file's first entry follows (the previous file's last entry).
+        var startHash: String
+        var end: ChainState
+    }
+
+    private struct Scan {
+        var state = ChainState()
+        var hashes: Set<String> = []
+        var problems: [String] = []
+        var filesRead = 0
+        var filesFromCheckpoint = 0
+        var count: Int { state.count }
+        var lastSeq: Int { state.lastSeq }
+        var lastHash: String { state.lastHash }
+        var paused: Bool { state.paused }
+        var pausedBy: String? { state.pausedBy }
+        var lastBinary: String? { state.lastBinary }
+        var lastBinaryBuild: String? { state.lastBinaryBuild }
+        var lastSourceSeq: Int? { state.lastSourceSeq }
+    }
+
+    private var checkpointURL: URL { directory.appendingPathComponent("checkpoints") }
+
+    /// Checkpoints, if the file is there and signed with the log's key (so a program without the key can't
+    /// make a changed file pass as verified).
+    private func loadCheckpointsLocked() -> [String: FileCheckpoint] {
+        guard let key, let data = try? Data(contentsOf: checkpointURL),
+              let nl = data.firstIndex(of: 0x0A) else { return [:] }
+        let mac = String(decoding: data[..<nl], as: UTF8.self)
+        let body = Data(data[data.index(after: nl)...])
+        guard Self.hmac(Self.sha256(body), key) == mac,
+              let list = try? JSONDecoder().decode([FileCheckpoint].self, from: body) else { return [:] }
+        return Dictionary(list.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    private func saveCheckpointsLocked(_ map: [String: FileCheckpoint]) {
+        guard let key else { return }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let body = try? encoder.encode(map.values.sorted { $0.name < $1.name }) else { return }
+        var data = Data((Self.hmac(Self.sha256(body), key) + "\n").utf8)
+        data.append(body)
+        let tmp = directory.appendingPathComponent(".checkpoints.tmp")
+        guard FileManager.default.createFile(atPath: tmp.path, contents: data,
+                                             attributes: [.posixPermissions: Int(fileMode)]) else { return }
+        chmod(tmp.path, fileMode)
+        if rename(tmp.path, checkpointURL.path) != 0 { unlink(tmp.path) }
+    }
+
+    private func scanLocked(full: Bool, saveCheckpoints: Bool = true) -> Scan {
         var s = Scan()
-        let decoder = JSONDecoder()
-        for file in logFiles() {
-            guard let text = try? String(contentsOf: file, encoding: .utf8) else {
-                s.problems.append("\(file.lastPathComponent) can't be read.")
+        let files = logFiles()
+        let old = full ? [:] : loadCheckpointsLocked()
+        var fresh: [String: FileCheckpoint] = [:]
+        for (i, file) in files.enumerated() {
+            let name = file.lastPathComponent
+            let isLast = i == files.count - 1
+            if !isLast, let cp = old[name], cp.startHash == s.state.lastHash,
+               let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber,
+               size.intValue == cp.size {
+                s.state = cp.end
+                s.hashes.insert("\(cp.end.lastSeq):\(cp.end.lastHash)")
+                s.filesFromCheckpoint += 1
+                fresh[name] = cp
                 continue
             }
-            for (n, line) in text.split(separator: "\n", omittingEmptySubsequences: true).enumerated() {
-                let where_ = "\(file.lastPathComponent) line \(n + 1)"
-                let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
-                guard parts.count == 3 else { s.problems.append("\(where_): not an audit entry."); continue }
-                let hash = String(parts[0]), mac = String(parts[1]), body = Data(parts[2].utf8)
-                if Self.sha256(body) != hash { s.problems.append("\(where_): content was changed (hash mismatch).") }
-                if let key, Self.hmac(hash, key) != mac { s.problems.append("\(where_): not written by MirrorUse (signature mismatch).") }
-                guard let e = try? decoder.decode(AuditEntry.self, from: body) else {
-                    s.problems.append("\(where_): unreadable entry."); continue
-                }
-                if e.prev != s.lastHash && !(s.count == 0 && e.prev == "genesis") {
-                    s.problems.append("\(where_): entry #\(e.seq) doesn't follow #\(s.lastSeq) (lines removed, added or reordered).")
-                }
-                if Self.pausingEvents.contains(e.event) {
-                    s.paused = true
-                    s.pausedBy = e.event
-                } else if Self.resumingEvents.contains(e.event) {
-                    s.paused = false
-                    s.pausedBy = nil
-                }
-                if let b = e.binary, e.event == "daemon_start" || Self.resumingEvents.contains(e.event) {
-                    s.lastBinary = b
-                    s.lastBinaryBuild = e.daemonBuild
-                }
-                s.lastSourceSeq = e.sourceSeq
-                s.count += 1
-                s.lastSeq = e.seq
-                s.lastHash = hash
-                s.hashes.insert("\(e.seq):\(hash)")
+            guard let data = try? Data(contentsOf: file) else {
+                s.problems.append("\(name) can't be read.")
+                continue
+            }
+            s.filesRead += 1
+            let startHash = s.state.lastHash
+            let problemsBefore = s.problems.count
+            scanFile(name, data, &s)
+            if !isLast && s.problems.count == problemsBefore {
+                fresh[name] = FileCheckpoint(name: name, size: data.count, startHash: startHash, end: s.state)
             }
         }
         if s.problems.count > 20 { s.problems = Array(s.problems.prefix(20)) + ["…and more."] }
+        if saveCheckpoints, fresh != old, !fresh.isEmpty || !old.isEmpty { saveCheckpointsLocked(fresh) }
         return s
+    }
+
+    private func scanFile(_ name: String, _ data: Data, _ s: inout Scan) {
+        let decoder = JSONDecoder()
+        let text = String(decoding: data, as: UTF8.self)
+        for (n, line) in text.split(separator: "\n", omittingEmptySubsequences: true).enumerated() {
+            let where_ = "\(name) line \(n + 1)"
+            let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3 else { s.problems.append("\(where_): not an audit entry."); continue }
+            let hash = String(parts[0]), mac = String(parts[1]), body = Data(parts[2].utf8)
+            if Self.sha256(body) != hash { s.problems.append("\(where_): content was changed (hash mismatch).") }
+            if let key, Self.hmac(hash, key) != mac { s.problems.append("\(where_): not written by MirrorUse (signature mismatch).") }
+            guard let e = try? decoder.decode(AuditEntry.self, from: body) else {
+                s.problems.append("\(where_): unreadable entry."); continue
+            }
+            if e.prev != s.state.lastHash && !(s.state.count == 0 && e.prev == "genesis") {
+                s.problems.append("\(where_): entry #\(e.seq) doesn't follow #\(s.state.lastSeq) (lines removed, added or reordered).")
+            }
+            if Self.pausingEvents.contains(e.event) {
+                s.state.paused = true
+                s.state.pausedBy = e.event
+            } else if Self.resumingEvents.contains(e.event) {
+                s.state.paused = false
+                s.state.pausedBy = nil
+            }
+            if let b = e.binary, e.event == "daemon_start" || Self.resumingEvents.contains(e.event) {
+                s.state.lastBinary = b
+                s.state.lastBinaryBuild = e.daemonBuild
+            }
+            // Only entries forwarded from a user log carry it; the helper's own entries mustn't erase it.
+            if let source = e.sourceSeq { s.state.lastSourceSeq = source }
+            s.state.count += 1
+            s.state.lastSeq = e.seq
+            s.state.lastHash = hash
+            s.hashes.insert("\(e.seq):\(hash)")
+        }
     }
 
     private func logFiles() -> [URL] {
@@ -438,7 +553,7 @@ public final class AuditLog: @unchecked Sendable {
         line.append(body)
         line.append(0x0A)
 
-        let file = directory.appendingPathComponent("audit-\(Self.day()).log")
+        let file = directory.appendingPathComponent("audit-\(dayProvider()).log")
         let fd = Darwin.open(file.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, fileMode)
         guard fd >= 0 else { let err = errno; lock.unlock(); throw AuditWriteError.open(path: file.path, errno: err) }
         flock(fd, LOCK_EX)
@@ -474,9 +589,9 @@ public final class AuditLog: @unchecked Sendable {
     }
 
     /// Searches the unified log (kept by macOS; only an administrator can erase it) for entries an earlier
-    /// MirrorUse daemon wrote, within its retention (usually days to a few weeks). Returns a short
-    /// description of the newest one found, or nil.
-    public static func unifiedLogTrace(days: Int = 30, timeout: TimeInterval = 30) -> String? {
+    /// MirrorUse daemon wrote, within its retention (usually days to a few weeks). A search that times out
+    /// or fails is `.unknown`, never `.none`: only a finished search can say there was nothing.
+    public static func unifiedLogTrace(days: Int = 30, timeout: TimeInterval = 90) -> PriorTrace {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/log")
         proc.arguments = ["show", "--style", "ndjson", "--last", "\(days)d", "--predicate",
@@ -484,22 +599,44 @@ public final class AuditLog: @unchecked Sendable {
         let out = Pipe()
         proc.standardOutput = out
         proc.standardError = FileHandle.nullDevice
-        do { try proc.run() } catch { return nil }
+        do { try proc.run() } catch { return .unknown("couldn't run /usr/bin/log: \(error.localizedDescription)") }
+        let timedOut = TimedOutFlag()
         let timer = DispatchSource.makeTimerSource(queue: .global())
         timer.schedule(deadline: .now() + timeout)
-        timer.setEventHandler { if proc.isRunning { proc.terminate() } }
+        timer.setEventHandler { if proc.isRunning { timedOut.set(); proc.terminate() } }
         timer.resume()
         let data = out.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         timer.cancel()
+        return parseUnifiedLogSearch(data, exitStatus: proc.terminationStatus, timedOut: timedOut.value,
+                                     timeout: timeout)
+    }
+
+    /// Reads `log show --style ndjson` output. Complete only when `log` exited normally and printed its
+    /// closing `{"finished":1}` record.
+    static func parseUnifiedLogSearch(_ data: Data, exitStatus: Int32, timedOut: Bool,
+                                      timeout: TimeInterval = 0) -> PriorTrace {
         var found: String?
+        var finished = false
         for line in data.split(separator: 0x0A) {
-            guard let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
-                  let msg = obj["eventMessage"] as? String, msg.hasPrefix("seq=") else { continue }
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
+            if obj["finished"] != nil && obj["eventMessage"] == nil { finished = true; continue }
+            guard let msg = obj["eventMessage"] as? String, msg.hasPrefix("seq=") else { continue }
             let when = (obj["timestamp"] as? String).map { String($0.prefix(19)) } ?? "?"
             found = "unified log entry at \(when): \(msg.prefix(60))"
         }
-        return found
+        if let found { return .found(found) }
+        if timedOut { return .unknown("the unified log search took longer than \(Int(timeout)) s") }
+        if exitStatus != 0 { return .unknown("the unified log search failed (exit status \(exitStatus))") }
+        if !finished { return .unknown("the unified log search ended early") }
+        return .none
+    }
+
+    private final class TimedOutFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flag = false
+        func set() { lock.lock(); flag = true; lock.unlock() }
+        var value: Bool { lock.lock(); defer { lock.unlock() }; return flag }
     }
 
     /// The last `count` entries' JSON, oldest first.
@@ -543,11 +680,13 @@ public final class AuditLog: @unchecked Sendable {
     }
 
     /// Request parameters for the log: long strings shortened, so a pasted document doesn't bloat it.
-    public static func summarize(params: Data?, limit: Int = 500) -> String? {
+    /// With `passwordField`, typed text (`text`, and `text` in batch steps) is replaced by its length.
+    public static func summarize(params: Data?, limit: Int = 500, passwordField: Bool = false) -> String? {
         guard let params, !params.isEmpty else { return nil }
-        guard let obj = try? JSONSerialization.jsonObject(with: params) else {
-            return String(decoding: params.prefix(limit), as: UTF8.self)
+        guard var obj = try? JSONSerialization.jsonObject(with: params) else {
+            return passwordField ? "(unreadable parameters to a password field)" : String(decoding: params.prefix(limit), as: UTF8.self)
         }
+        if passwordField { obj = redactTyping(obj) }
         func shorten(_ v: Any) -> Any {
             if let s = v as? String { return s.count > limit ? String(s.prefix(limit)) + "…(\(s.count) chars)" : s }
             if let a = v as? [Any] { return a.prefix(50).map(shorten) }
@@ -556,6 +695,18 @@ public final class AuditLog: @unchecked Sendable {
         }
         guard let data = try? JSONSerialization.data(withJSONObject: shorten(obj), options: [.sortedKeys, .withoutEscapingSlashes]) else { return nil }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    static func passwordNote(_ count: Int) -> String { "(typed \(count) characters into a password field)" }
+
+    private static func redactTyping(_ v: Any) -> Any {
+        if var d = v as? [String: Any] {
+            if let t = d["text"] as? String { d["text"] = passwordNote(t.count) }
+            for (k, value) in d where k != "text" { d[k] = redactTyping(value) }
+            return d
+        }
+        if let a = v as? [Any] { return a.map(redactTyping) }
+        return v
     }
 
     /// A one-line summary of a result for the log.

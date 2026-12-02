@@ -78,6 +78,21 @@ public enum AccessibilityText {
         return nil
     }
 
+    /// A password field (`NSSecureTextField` and similar): role or subrole `AXSecureTextField`.
+    public static func isSecureTextField(role: String?, subrole: String?) -> Bool {
+        role == "AXSecureTextField" || subrole == "AXSecureTextField"
+    }
+
+    /// Whether the app's focused element is a password field.
+    public static func focusedIsSecure(pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        guard let focused = attribute(app, kAXFocusedUIElementAttribute), CFGetTypeID(focused) == AXUIElementGetTypeID() else { return false }
+        let el = focused as! AXUIElement // swiftlint:disable:this force_cast
+        return isSecureTextField(role: attribute(el, kAXRoleAttribute) as? String,
+                                 subrole: attribute(el, kAXSubroleAttribute) as? String)
+    }
+
     /// Selects the whole content (used before deleting when the value itself can't be written).
     static func selectAll(in element: AXUIElement) {
         let length = (value(of: element) as NSString).length

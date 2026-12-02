@@ -79,13 +79,20 @@ public enum AccessibilitySnapshot {
 
     static let controlRoles: Set<String> = [
         "AXButton", "AXRadioButton", "AXCheckBox", "AXTextField", "AXTextArea", "AXSearchField",
-        "AXComboBox", "AXLink", "AXPopUpButton", "AXMenuButton", "AXSlider", "AXSwitch", "AXTab",
+        "AXComboBox", "AXLink", "AXPopUpButton", "AXMenuButton", "AXSlider", "AXSwitch", "AXTab", "AXSecureTextField",
     ]
     private static let roleNames: [String: String] = [
         "AXButton": "button", "AXRadioButton": "tab", "AXCheckBox": "checkbox", "AXTextField": "input",
         "AXTextArea": "input", "AXSearchField": "input", "AXComboBox": "input", "AXLink": "link",
         "AXPopUpButton": "menu", "AXMenuButton": "menu", "AXSlider": "slider", "AXSwitch": "switch", "AXTab": "tab",
+        "AXSecureTextField": "password",
     ]
+
+    /// The role shown in snapshots; password fields are `password`, so typing into them isn't logged as text.
+    static func roleName(_ role: String, subrole: String?) -> String? {
+        if AccessibilityText.isSecureTextField(role: role, subrole: subrole) { return "password" }
+        return roleNames[role]
+    }
 
     public struct Control: Sendable {
         public let label: String
@@ -153,7 +160,8 @@ public enum AccessibilitySnapshot {
                 if local.minY >= 28, local.width >= 6, local.height >= 6 {
                     out.append(Control(
                         label: text,
-                        role: text == iconLabel ? "button" : (roleNames[role] ?? "control"),
+                        role: text == iconLabel ? "button"
+                            : (roleName(role, subrole: attribute(el, kAXSubroleAttribute) as? String) ?? "control"),
                         box: RectDTO(x: Double(local.minX), y: Double(local.minY), width: Double(local.width), height: Double(local.height))
                     ))
                 }
@@ -382,7 +390,7 @@ public enum AccessibilitySnapshot {
                     text = text.map { "\($0): \(value)" } ?? value
                 }
                 if text == nil, (6...64).contains(f.width), (6...64).contains(f.height), hasPress(el) { text = iconLabel }
-                if let text { add(text, f, role: roleNames[role] ?? "control") }
+                if let text { add(text, f, role: roleName(role, subrole: attribute(el, kAXSubroleAttribute) as? String) ?? "control") }
             } else if iconRoles.contains(role), let f, (10...64).contains(f.width), (10...64).contains(f.height), hasPress(el) {
                 add(label(of: el, role: role) ?? iconLabel, f, role: "button")
             }
