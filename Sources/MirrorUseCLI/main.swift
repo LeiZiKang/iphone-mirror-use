@@ -124,11 +124,18 @@ struct MirrorUseCLIApp {
                 fputs("[mirror-use daemon] another MirrorUse daemon is already running; exiting.\n", stderr)
                 exit(3)
             }
-            // The administrator helper keeps a second, root-owned copy no user-level program can delete.
-            // Registering only asks macOS; the person approves it once in System Settings › Login Items.
-            AuditHelper.registerIfNeeded()
-            let audit = AuditLog(onAppend: { AuditHelperClient.shared.send($0) })
-            let report = audit.open(build: MirrorUseVersion.build)
+            // The administrator helper keeps a second, root-owned copy no user-level program can delete, and
+            // is the authority on whether MirrorUse is paused. It runs as root, so it is registered only when
+            // this copy is installed where nothing running as the person can change it.
+            let install = InstallTrust.evaluateCurrent()
+            AuditHelper.setUp(install: install)
+            let authority = AuditHelperClient.shared.authority()
+            let exePath = InstallTrust.currentExecutablePath
+            let binaryHash = InstallTrust.sha256(ofFile: exePath)
+            let audit = AuditLog(onAppend: { AuditHelperClient.shared.send($0) },
+                                 priorTraceProbe: { AuditLog.unifiedLogTrace() })
+            audit.onWriteFailure = { message in ui.auditWriteFailed(message) }
+            let report = audit.open(build: MirrorUseVersion.build, binaryHash: binaryHash, authority: authority)
             if !report.ok {
                 fputs("[mirror-use daemon] AUDIT LOG CHECK FAILED: \(report.problems.joined(separator: " "))\n", stderr)
             }
@@ -137,14 +144,18 @@ struct MirrorUseCLIApp {
             ui.applyStartup(report)
             VisionOCR.prewarm()
 
-            // When the installed binary is replaced (new build or update), restart into it as soon as no
-            // request is in flight, so every agent is served by the newest code.
+            // A replaced executable (new build, update, or anything else) is not run automatically: MirrorUse
+            // pauses, says so, and switches to the new build only after the person resumes with Touch ID or
+            // their password. (A replaced copy started some other way is caught by the binary check in
+            // `AuditLog.open` and starts paused.)
             let watcher = BinaryWatcher()
             let reloadTimer = Timer(timeInterval: 3, repeats: true) { _ in
-                if watcher.changed(), SocketTransport.activeRequests == 0 {
-                    fputs("[mirror-use daemon] new build detected, restarting\n", stderr)
-                    watcher.reexec()
-                }
+                guard watcher.changed(), !ui.binaryReplacementPending else { return }
+                let newHash = InstallTrust.sha256(ofFile: exePath)
+                guard newHash != binaryHash else { watcher.acceptCurrent(); return }
+                let newBuild = InstallTrust.buildStamp(ofBundle: InstallTrust.currentBundle) ?? "unknown build"
+                fputs("[mirror-use daemon] executable replaced (\(MirrorUseVersion.build) → \(newBuild)); pausing until the person resumes\n", stderr)
+                ui.binaryReplaced(oldBuild: MirrorUseVersion.build, newBuild: newBuild, newHash: newHash)
             }
             RunLoop.main.add(reloadTimer, forMode: .common)
 
@@ -328,7 +339,14 @@ struct MirrorUseCLIApp {
                 let admin = obj["adminProtectedLog"] as? [String: Any]
                 let adminState = admin?["status"] as? String ?? "unknown"
                 print("  Audit log       : \(obj["ok"] as? Bool == true ? "verified" : "CHECK FAILED") (\(obj["entries"] ?? 0) entries)")
-                print("  Admin audit log : \(adminState == "enabled" ? "protected (root-owned, can't be deleted)" : "OFF (\(adminState))")")
+                if let install = admin?["install"] as? String { print("  Install location: \(install)") }
+                if let signing = admin?["signing"] as? String { print("  Code signing    : \(signing)") }
+                if admin?["installTrusted"] as? Bool == false {
+                    print("  Admin audit log : OFF (install location is user-writable, so the root helper isn't registered)")
+                } else {
+                    print("  Admin audit log : \(adminState == "enabled" ? "protected (root-owned, can't be deleted)" : "OFF (\(adminState))")")
+                }
+                if obj["paused"] as? Bool == true { print("  Paused          : yes (only the person can resume, from the menu bar or window)") }
                 if let advice = admin?["advice"] as? String { print("  Hint            : \(advice)") }
             }
             print("  Target app      : \(status.appName) (\(status.appId)) -> \(status.running ? "running" : "NOT RUNNING") (state=\(status.screenState.rawValue))")
@@ -827,6 +845,7 @@ struct MirrorUseCLIApp {
           mirror-use pack learn <id> "<tip>"            Save a newly discovered tip into a user pack
           mirror-use pause | hud                        Stop all agents (only the person resumes) or inspect the glow state
           mirror-use audit [--tail N]                   Check the audit log's integrity and show its last entries
+                                                        (doctor also shows the install location and signing)
           mirror-use daemon-start | daemon-stop         Manage persistent MirrorUse.app background daemon
           mirror-use window                             Open the MirrorUse window (status, permissions, settings)
           mirror-use permissions                        Ask macOS to list MirrorUse.app for Accessibility + Screen Recording
@@ -842,7 +861,9 @@ struct MirrorUseCLIApp {
           --json              Print the full JSON receipt instead of the short receipt + screen text
           --version           Show version and build (commit + build time)
 
-        First run: ./scripts/build-app.sh, grant permissions in the MirrorUse window, then mirror-use doctor.
+        First run: ./scripts/build-app.sh (or --system for a root-owned install with the admin audit log),
+        grant permissions in the MirrorUse window, then mirror-use doctor.
+        A new build pauses agents until the person resumes (Touch ID or password); only the person resumes.
         Agents: read `mirror-use skill` before acting.
         """)
     }

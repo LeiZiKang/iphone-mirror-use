@@ -31,6 +31,13 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
     @MainActor private var board: ActivityBoard?
     /// Set once the engine exists, so the person's Stop / Pause / Resume get recorded in the audit log.
     var engine: MirrorEngine?
+    /// The executable on disk was replaced while running: the hash and build waiting for the person's OK.
+    private var pendingBinary: (hash: String?, build: String)?
+
+    var binaryReplacementPending: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return pendingBinary != nil
+    }
 
     init(socketPath: String) {
         self.socketPath = socketPath
@@ -193,8 +200,40 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
         }
         guard report.paused else { return }
         setPaused(true)
-        let alert = report.problems.isEmpty ? nil
-            : "Audit log check failed: \(report.problems.first ?? ""). MirrorUse is paused until you resume it."
+        var alert: String?
+        if !report.problems.isEmpty {
+            alert = "Audit log check failed: \(report.problems.first ?? ""). MirrorUse is paused until you resume it."
+        } else if let replaced = report.binaryReplaced {
+            alert = "MirrorUse was replaced (\(replaced)). Agents are paused; resume (Touch ID or password) only if you installed this build."
+        } else if let reason = report.pauseReasons.first(where: { !$0.hasPrefix("MirrorUse was paused") }) {
+            alert = "\(reason) MirrorUse is paused until you resume it."
+        }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.board?.setAlert(alert) }
+        }
+    }
+
+    /// The executable was replaced on disk while the daemon runs. Nothing switches to it on its own: agents
+    /// are paused until the person resumes (Touch ID or password), which then restarts into the new build.
+    func binaryReplaced(oldBuild: String, newBuild: String, newHash: String?) {
+        lock.lock(); pendingBinary = (newHash, newBuild); lock.unlock()
+        setPaused(true)
+        engine?.record(event: "binary_replaced", caller: nil,
+                       note: "MirrorUse was replaced (\(oldBuild) → \(newBuild)); paused until the person resumes it.",
+                       binary: newHash)
+        let alert = "MirrorUse was replaced (\(oldBuild) → \(newBuild)). Agents are paused; resume (Touch ID or password) only if you installed this build."
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.board?.setAlert(alert) }
+        }
+    }
+
+    /// An audit entry couldn't be written: stop everything (requests are refused anyway) and tell the person.
+    /// Deliberately doesn't try to record this (the log is what failed).
+    func auditWriteFailed(_ message: String) {
+        let wasPaused = isPaused()
+        setPaused(true)
+        if !wasPaused { fputs("[mirror-use daemon] audit log write failed: \(message); paused\n", stderr) }
+        let alert = "The audit log can't be written (\(message)). MirrorUse is paused; resume after fixing it."
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated { self?.board?.setAlert(alert) }
         }
@@ -380,7 +419,9 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
         let state = currentHUDState()
 
         let statusText: String
-        if state.paused {
+        if let pending = (lock.withLock { pendingBinary }) {
+            statusText = "MirrorUse was replaced (new build \(pending.build)) — PAUSED"
+        } else if state.paused {
             statusText = "MirrorUse v\(MirrorUseVersion.current) — PAUSED"
         } else if let app = state.activeApp, let act = state.activeAction {
             statusText = "MirrorUse — Active: \(app) (\(act))"
@@ -402,7 +443,9 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
             menu.addItem(.separator())
         }
 
-        let pauseTitle = state.paused ? "Resume Agent Control" : "Pause Agent Control (Emergency Stop)"
+        let pauseTitle = state.paused
+            ? (binaryReplacementPending ? "Accept New Build and Resume…" : "Resume Agent Control")
+            : "Pause Agent Control (Emergency Stop)"
         let pauseItem = NSMenuItem(title: pauseTitle, action: #selector(togglePause), keyEquivalent: "p")
         pauseItem.target = self
         menu.addItem(pauseItem)
@@ -485,6 +528,16 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
             DispatchQueue.main.async {
                 guard let self else { return }
                 if ok {
+                    self.lock.lock(); let pending = self.pendingBinary; self.pendingBinary = nil; self.lock.unlock()
+                    if let pending {
+                        // The person accepted the new build: record it, then restart into it.
+                        self.engine?.record(event: "resume", caller: .person,
+                                            note: "confirmed with Touch ID or password; accepted new build \(pending.build)",
+                                            binary: pending.hash)
+                        fputs("[mirror-use daemon] new build accepted by the person, restarting\n", stderr)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { BinaryWatcher().reexec() }
+                        return
+                    }
                     self.setPaused(false)
                     self.engine?.record(event: "resume", caller: .person, note: "confirmed with Touch ID or password")
                 } else {

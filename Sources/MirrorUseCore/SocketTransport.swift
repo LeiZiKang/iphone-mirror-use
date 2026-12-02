@@ -15,6 +15,8 @@ public enum SocketTransport {
         if let env = ProcessInfo.processInfo.environment["MIRROR_USE_APP"], !env.isEmpty {
             return (env as NSString).expandingTildeInPath
         }
+        // A root-owned install (scripts/build-app.sh --system) wins over a user-writable one.
+        if FileManager.default.fileExists(atPath: InstallTrust.systemAppPath) { return InstallTrust.systemAppPath }
         return ("~/Applications/MirrorUse.app" as NSString).expandingTildeInPath
     }
 

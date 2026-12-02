@@ -999,7 +999,12 @@ final class StdinLines {
     }
 }
 
-/// Notices when `scripts/build-app.sh` replaced the installed binary this server was started from.
+/// Notices when `scripts/build-app.sh` replaced the installed binary this process was started from.
+///
+/// The MCP server (a client that only relays requests to the daemon) swaps itself to the new build at once:
+/// it holds no permissions of its own (macOS attributes it to the agent app that started it) and performs
+/// no actions, so running the new file gives an agent nothing it couldn't get by running that file itself.
+/// The daemon, which holds the permissions, only notices: it pauses and waits for the person.
 final class BinaryWatcher {
     private let resolvedPath: String
     private var fingerprint: String?
@@ -1022,6 +1027,9 @@ final class BinaryWatcher {
               let size = attrs[.size] as? NSNumber else { return nil }
         return "\(date.timeIntervalSince1970)-\(size)"
     }
+
+    /// Takes the file on disk as the current one (it changed only in ways that don't matter).
+    func acceptCurrent() { fingerprint = Self.fingerprint(of: resolvedPath) }
 
     func changed() -> Bool {
         guard let old = fingerprint, let now = Self.fingerprint(of: resolvedPath) else { return false }

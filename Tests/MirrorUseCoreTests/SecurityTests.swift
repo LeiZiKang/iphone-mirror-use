@@ -135,6 +135,233 @@ final class SecurityTests: XCTestCase {
         XCTAssertTrue(r.paused)
     }
 
+    // MARK: Finding 2 — root helper only for a root-owned install
+
+    func testInstallTrustRules() {
+        let dir = S_IFDIR
+        XCTAssertNil(InstallTrust.problem(path: "/x", meta: .init(uid: 0, gid: 0, mode: dir | 0o755)))
+        XCTAssertNil(InstallTrust.problem(path: "/x", meta: .init(uid: 0, gid: 0, mode: dir | 0o775)), "wheel-writable is root-only")
+        XCTAssertNil(InstallTrust.problem(path: "/x", meta: .init(uid: 0, gid: 80, mode: dir | 0o755)))
+        XCTAssertNotNil(InstallTrust.problem(path: "/x", meta: .init(uid: 501, gid: 20, mode: dir | 0o755)), "user-owned")
+        XCTAssertNotNil(InstallTrust.problem(path: "/x", meta: .init(uid: 0, gid: 80, mode: dir | 0o775)), "admin-writable (/Applications)")
+        XCTAssertNotNil(InstallTrust.problem(path: "/x", meta: .init(uid: 0, gid: 0, mode: S_IFREG | 0o646)), "world-writable")
+    }
+
+    func testUserOwnedBundleIsNotTrusted() throws {
+        let app = FileManager.default.temporaryDirectory.appendingPathComponent("trust-\(UUID().uuidString)/MirrorUse.app")
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: app.appendingPathComponent("Contents/MacOS/MirrorUse").path, contents: Data("x".utf8))
+        defer { try? FileManager.default.removeItem(at: app.deletingLastPathComponent()) }
+        let v = InstallTrust.evaluate(bundle: app)
+        XCTAssertFalse(v.trusted)
+        XCTAssertTrue(v.reasons.joined().contains("not root"), v.reasons.joined(separator: "; "))
+    }
+
+    func testRootOwnedTreeIsTrustedAndAnyUserWritableItemIsNot() {
+        // Simulated metadata: the whole tree root-owned, except one file inside the bundle.
+        let app = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+        guard FileManager.default.fileExists(atPath: app.path) else { return }
+        XCTAssertTrue(InstallTrust.evaluate(bundle: app).trusted, InstallTrust.evaluate(bundle: app).reasons.joined(separator: "; "))
+        let plist = app.appendingPathComponent("Contents/Info.plist").path
+        let v = InstallTrust.evaluate(bundle: app) { path in
+            path == plist ? .init(uid: 501, gid: 20, mode: S_IFREG | 0o644) : InstallTrust.meta(path)
+        }
+        XCTAssertFalse(v.trusted)
+        // A user-writable folder above the bundle (like /Applications for an admin) is enough to refuse.
+        let parent = app.deletingLastPathComponent().path
+        let w = InstallTrust.evaluate(bundle: app) { path in
+            path == parent ? .init(uid: 0, gid: 80, mode: S_IFDIR | 0o775) : InstallTrust.meta(path)
+        }
+        XCTAssertFalse(w.trusted)
+        XCTAssertTrue(w.reasons.joined().contains("writable by group"))
+    }
+
+    func testSymlinkInsideBundleIsNotTrusted() {
+        let app = URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app")
+        guard FileManager.default.fileExists(atPath: app.path) else { return }
+        let plist = app.appendingPathComponent("Contents/Info.plist").path
+        let v = InstallTrust.evaluate(bundle: app) { path in
+            path == plist ? .init(uid: 0, gid: 0, mode: S_IFLNK | 0o755) : InstallTrust.meta(path)
+        }
+        XCTAssertFalse(v.trusted)
+    }
+
+    // MARK: Finding 1 — who the helper accepts
+
+    func testHelperRequirementPrefersDeveloperIDWithTeam() throws {
+        let devID = try XCTUnwrap(CodeSigningInfo.clientRequirement(
+            identifier: "io.github.leizikang.iphonemirroruse", teamID: "ABCDE12345", isDeveloperID: true,
+            designated: "identifier x and anchor apple generic"))
+        XCTAssertTrue(devID.contains("certificate leaf[subject.OU] = \"ABCDE12345\""))
+        XCTAssertTrue(devID.contains("1.2.840.113635.100.6.1.13"))
+        XCTAssertTrue(devID.hasPrefix("identifier \"io.github.leizikang.iphonemirroruse\""))
+        var req: SecRequirement?
+        XCTAssertEqual(SecRequirementCreateWithString(devID as CFString, [], &req), errSecSuccess, "valid requirement syntax")
+
+        let dev = "identifier \"x\" and anchor apple generic and certificate leaf[subject.CN] = \"Apple Development: A\""
+        XCTAssertEqual(CodeSigningInfo.clientRequirement(identifier: "x", teamID: "T", isDeveloperID: false, designated: dev), dev)
+        XCTAssertNil(CodeSigningInfo.clientRequirement(identifier: "x", teamID: nil, isDeveloperID: false, designated: "cdhash H\"abc\""),
+                     "ad-hoc: refuse everyone")
+        XCTAssertNotEqual(CodeSigningInfo.clientRequirement(identifier: "x", teamID: "T\" or true", isDeveloperID: true, designated: nil)?
+            .contains("or true"), true, "a strange team id is never pasted into the requirement")
+    }
+
+    // MARK: Finding 1 — a replaced build pauses
+
+    func testReplacedBinaryStartsPausedUntilResumedWithNewHash() throws {
+        let (log, dir, keys) = makeLog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        XCTAssertFalse(log.open(build: "A", binaryHash: "hashA").paused)
+        // Same build again: not paused.
+        let same = AuditLog(directory: dir, keyStore: keys, mirrorToUnifiedLog: false, appendOnlyFiles: false)
+        XCTAssertFalse(same.open(build: "A", binaryHash: "hashA").paused)
+        // Another executable: paused, and the log says which builds.
+        let swapped = AuditLog(directory: dir, keyStore: keys, mirrorToUnifiedLog: false, appendOnlyFiles: false)
+        let r = swapped.open(build: "B", binaryHash: "hashB")
+        XCTAssertTrue(r.paused)
+        XCTAssertTrue(r.ok, "a replaced build is not tampering")
+        XCTAssertEqual(r.binaryReplaced, "A → B")
+        XCTAssertTrue(swapped.tail(5).contains { $0.contains("\"binary_replaced\"") && $0.contains("A → B") })
+        // Restarting the replaced build doesn't clear the pause.
+        let again = AuditLog(directory: dir, keyStore: keys, mirrorToUnifiedLog: false, appendOnlyFiles: false)
+        XCTAssertTrue(again.open(build: "B", binaryHash: "hashB").paused)
+        // The person's resume (recorded with the accepted executable) clears it.
+        again.append(AuditEntry(seq: 0, time: "", event: "resume", prev: "", caller: .person, daemonPid: 1,
+                                daemonBuild: "B", note: nil, binary: "hashB"))
+        let after = AuditLog(directory: dir, keyStore: keys, mirrorToUnifiedLog: false, appendOnlyFiles: false)
+        XCTAssertFalse(after.open(build: "B", binaryHash: "hashB").paused)
+    }
+
+    // MARK: Finding 3 — the pause can't be cleared
+
+    func testAdminHelperDecidesThePause() throws {
+        let (log, dir, keys) = makeLog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        log.open(build: "t")
+        log.append(entry("request"))
+        let reopen = { AuditLog(directory: dir, keyStore: keys, mirrorToUnifiedLog: false, appendOnlyFiles: false) }
+        // The helper says paused, the user log doesn't: paused.
+        let r = reopen().open(build: "t", authority: .state(.init(paused: true, entries: 10, lastSourceSeq: nil)))
+        XCTAssertTrue(r.paused)
+        XCTAssertTrue(r.ok)
+        // Helper expected but not answering: paused.
+        XCTAssertTrue(reopen().open(build: "t", authority: .unreachable("timeout")).paused)
+    }
+
+    func testWipedUserLogIsTamperingWhenHelperHasEntries() throws {
+        let (log, dir, keys) = makeLog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        log.open(build: "t")
+        // An agent deletes the log files and both Keychain items.
+        try FileManager.default.removeItem(at: dir)
+        keys.remove("hmac-key"); keys.remove("head")
+        let fresh = AuditLog(directory: dir, keyStore: keys, mirrorToUnifiedLog: false, appendOnlyFiles: false)
+        let r = fresh.open(build: "t", authority: .state(.init(paused: false, entries: 42, lastSourceSeq: 7)))
+        XCTAssertFalse(r.ok)
+        XCTAssertTrue(r.paused)
+        XCTAssertTrue(r.problems.joined().contains("admin audit log has 42 entries"))
+    }
+
+    func testTruncatedUserLogIsTamperingWhenHelperIsAhead() throws {
+        let (log, dir, keys) = makeLog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        log.open(build: "t")
+        log.append(entry("request")) // user log ends at #2
+        let r = AuditLog(directory: dir, keyStore: keys, mirrorToUnifiedLog: false, appendOnlyFiles: false)
+            .open(build: "t", authority: .state(.init(paused: false, entries: 9, lastSourceSeq: 5)))
+        XCTAssertFalse(r.ok)
+        XCTAssertTrue(r.paused)
+    }
+
+    func testHelperRecordsSourceSequence() throws {
+        let (log, dir, _) = makeLog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        log.open(build: "helper")
+        var e = entry("request")
+        e.sourceSeq = 17
+        try log.write(e)
+        XCTAssertEqual(log.verify().lastSourceSeq, 17)
+    }
+
+    func testWipedLogWithoutHelperIsCaughtByOtherTraces() throws {
+        let (log, dir, keys) = makeLog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        log.open(build: "t")
+        try FileManager.default.removeItem(at: dir)
+        keys.remove("hmac-key"); keys.remove("head")
+        // Earlier entries still in the unified log (simulated): not a first install.
+        let traced = AuditLog(directory: dir, keyStore: keys, mirrorToUnifiedLog: false, appendOnlyFiles: false,
+                              priorTraceProbe: { "unified log entry at 2026-12-02" })
+        let r = traced.open(build: "t")
+        XCTAssertTrue(r.paused)
+        XCTAssertFalse(r.ok)
+
+        // A real first install (no traces anywhere): not paused.
+        let dir2 = FileManager.default.temporaryDirectory.appendingPathComponent("audit-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir2) }
+        let first = AuditLog(directory: dir2, keyStore: MemoryAuditKeyStore(), mirrorToUnifiedLog: false,
+                             appendOnlyFiles: false, priorTraceProbe: { nil })
+        XCTAssertFalse(first.open(build: "t").paused)
+    }
+
+    func testFilesDeletedButKeyKeptIsTampering() throws {
+        let (log, dir, keys) = makeLog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        log.open(build: "t")
+        try FileManager.default.removeItem(at: dir)
+        keys.remove("head")
+        let r = AuditLog(directory: dir, keyStore: keys, mirrorToUnifiedLog: false, appendOnlyFiles: false).open(build: "t")
+        XCTAssertFalse(r.ok)
+        XCTAssertTrue(r.paused)
+    }
+
+    // MARK: Finding 7 — write failures
+
+    func testWriteFailureThrowsAndCallsHandler() throws {
+        let (log, dir, _) = makeLog()
+        defer { chmod(dir.path, 0o700); try? FileManager.default.removeItem(at: dir) }
+        log.open(build: "t")
+        let failures = FailureBox()
+        log.onWriteFailure = { failures.add($0) }
+        let file = try onlyFile(dir)
+        chmod(file.path, 0o400)
+        chmod(dir.path, 0o500)
+        XCTAssertThrowsError(try log.write(entry("request")))
+        XCTAssertNil(log.append(entry("result")))
+        XCTAssertEqual(failures.count, 1)
+        // A failed write doesn't advance the chain: once writable again, the log still verifies.
+        chmod(dir.path, 0o700); chmod(file.path, 0o600)
+        XCTAssertNotNil(log.append(entry("result")))
+        XCTAssertTrue(log.verify().ok, log.verify().problems.joined())
+    }
+
+    func testRequestThatCantBeRecordedIsRefused() async throws {
+        let (log, dir, _) = makeLog()
+        defer { chmod(dir.path, 0o700); try? FileManager.default.removeItem(at: dir) }
+        log.open(build: "t")
+        let failures = FailureBox()
+        log.onWriteFailure = { failures.add($0) }
+        let file = try onlyFile(dir)
+        chmod(file.path, 0o400)
+        chmod(dir.path, 0o500)
+        let engine = MirrorEngine(modeName: "test", activitySink: nil, audit: log)
+        let resp = await engine.dispatch(DaemonRequest(method: "apps_list"))
+        XCTAssertFalse(resp.ok)
+        XCTAssertTrue(resp.error?.contains("couldn't record") == true, resp.error ?? "")
+        XCTAssertEqual(failures.count, 1)
+    }
+
+    func testFileModeIsSetBeforeClose() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("audit-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // 0666 is narrowed by the umask when the file is created; fchmod must still set it exactly.
+        let log = AuditLog(directory: dir, keyStore: MemoryAuditKeyStore(), mirrorToUnifiedLog: false,
+                           appendOnlyFiles: false, fileMode: 0o666)
+        log.open(build: "t")
+        let attrs = try FileManager.default.attributesOfItem(atPath: try onlyFile(dir).path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o666)
+    }
+
     func testParamsAreShortened() {
         let long = String(repeating: "a", count: 900)
         let s = AuditLog.summarize(params: try? JSONSerialization.data(withJSONObject: ["text": long, "app": "x"]))
@@ -142,4 +369,11 @@ final class SecurityTests: XCTestCase {
         XCTAssertTrue(s!.contains("(900 chars)"))
         XCTAssertLessThan(s!.count, 600)
     }
+}
+
+private final class FailureBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+    func add(_ s: String) { lock.lock(); items.append(s); lock.unlock() }
+    var count: Int { lock.lock(); defer { lock.unlock() }; return items.count }
 }

@@ -12,14 +12,20 @@ import ServiceManagement
     func report(tail: Int, reply: @escaping (Data) -> Void)
 }
 
-/// A copy of the audit log that no user-level program can delete or forge.
+/// A copy of the audit log that no user-level program can delete or forge, and the authority on whether
+/// MirrorUse is paused.
 ///
 /// MirrorUse.app registers its own executable as a launchd daemon (`MirrorUse audit-helper`, running as root,
 /// approved once by the person in System Settings › General › Login Items). The helper keeps a separate
 /// chain in `/Library/Application Support/MirrorUse/audit`: the folder is root-owned, files carry the system
 /// append-only flag (no one can delete them, and only root can clear the flag), and the signing key and
-/// latest head are root-only files. It accepts entries only over XPC from a process signed exactly like
-/// itself (same team and identifier), and it assigns sequence numbers and hashes itself.
+/// latest head are root-only files. It accepts entries only over XPC from a process whose signature meets
+/// `CodeSigningInfo.clientRequirement` (Developer ID + team ID when MirrorUse is signed that way), and it
+/// assigns sequence numbers and hashes itself.
+///
+/// Because launchd runs the helper as root, MirrorUse registers it only when the app is installed where no
+/// user-level program can change it (`InstallTrust`), and the helper itself refuses to run from anywhere
+/// else. A copy in `~/Applications` gets no helper.
 public enum AuditHelper {
     public static let label = "io.github.leizikang.iphonemirroruse.audithelper"
     public static let plistName = label + ".plist"
@@ -40,28 +46,74 @@ public enum AuditHelper {
         }
     }
 
-    /// Registers the helper with launchd if it isn't yet. macOS then asks the person to approve it in
-    /// System Settings › General › Login Items; until then `status` says "requires approval".
+    private static let stateLock = NSLock()
+    nonisolated(unsafe) private static var installVerdict: InstallTrust.Verdict?
+    nonisolated(unsafe) private static var setupNote: String?
+
+    /// Registers the helper only when this copy of MirrorUse is installed where only root can change it.
+    /// From a user-writable location it never registers, and it removes a registration it made earlier
+    /// (an older MirrorUse registered from `~/Applications`), so root no longer runs a file an agent could
+    /// replace. It leaves the registration alone when a root-owned copy is installed at
+    /// `InstallTrust.systemAppPath`: that copy owns it.
     @discardableResult
-    public static func registerIfNeeded() -> String {
+    public static func setUp(install: InstallTrust.Verdict) -> String {
+        stateLock.lock(); installVerdict = install; stateLock.unlock()
         let service = SMAppService.daemon(plistName: plistName)
-        guard service.status != .enabled else { return "enabled" }
-        do {
-            try service.register()
-        } catch {
-            logger.error("register failed: \(error.localizedDescription, privacy: .public)")
+        var note: String?
+        if install.trusted {
+            if service.status != .enabled {
+                do { try service.register() } catch {
+                    logger.error("register failed: \(error.localizedDescription, privacy: .public)")
+                    note = "Registering the admin helper failed: \(error.localizedDescription)"
+                }
+            }
+        } else if trustedSystemInstallExists(besides: install.bundlePath) {
+            note = "This copy (\(install.bundlePath)) is user-writable; the root-owned copy at \(InstallTrust.systemAppPath) runs the admin helper. Delete this copy."
+        } else if service.status == .enabled || service.status == .requiresApproval {
+            do {
+                try service.unregister()
+                logger.notice("unregistered the admin helper: install location is user-writable")
+                note = "Removed the admin helper registration because this copy is user-writable."
+            } catch {
+                logger.fault("unregister failed: \(error.localizedDescription, privacy: .public)")
+                note = "Couldn't remove the admin helper registration (\(error.localizedDescription)). Remove MirrorUse in System Settings › General › Login Items, or root keeps running a file you can change."
+            }
         }
+        stateLock.lock(); setupNote = note; stateLock.unlock()
         return status
+    }
+
+    /// Whether a root-owned MirrorUse is installed at the system location (other than `path`).
+    public static func trustedSystemInstallExists(besides path: String? = nil) -> Bool {
+        let system = URL(fileURLWithPath: InstallTrust.systemAppPath).resolvingSymlinksInPath().path
+        guard system != path, FileManager.default.fileExists(atPath: system) else { return false }
+        return InstallTrust.evaluate(bundle: URL(fileURLWithPath: system)).trusted
+    }
+
+    /// Whether the daemon must ask the helper for the pause state at startup (and treat no answer as a
+    /// reason to start paused).
+    /// True when this copy's helper is enabled, or when this is another copy and a root-owned one exists
+    /// (its helper then decides, so launching a user-writable copy can't skip the pause).
+    public static var expected: Bool {
+        status == "enabled"
+            || trustedSystemInstallExists(besides: InstallTrust.currentBundle.resolvingSymlinksInPath().path)
     }
 
     /// What to tell the person when the helper isn't protecting the log.
     public static var statusAdvice: String? {
+        stateLock.lock(); let install = installVerdict; let note = setupNote; stateLock.unlock()
+        if let install, !install.trusted {
+            if trustedSystemInstallExists(besides: install.bundlePath) { return note }
+            var text = "Admin protection for the audit log is off: MirrorUse is installed where you (and any program running as you) can change it (\(install.reasons.first ?? install.bundlePath)). Until it is installed with scripts/build-app.sh --system, any program running as you can delete the log and clear a pause."
+            if let note { text += " " + note }
+            return text
+        }
         switch status {
-        case "enabled": return nil
+        case "enabled": return note
         case "requires approval":
-            return "Admin protection for the audit log is off: allow MirrorUse in System Settings › General › Login Items (administrator password). Until then the log can be deleted by any program running as you."
+            return "Admin protection for the audit log is off: allow MirrorUse in System Settings › General › Login Items (administrator password). Until then any program running as you can delete the log and clear a pause."
         default:
-            return "Admin protection for the audit log isn't installed (\(status)). Until it is, the log can be deleted by any program running as you."
+            return "Admin protection for the audit log isn't installed (\(status)). Until it is, any program running as you can delete the log and clear a pause." + (note.map { " " + $0 } ?? "")
         }
     }
 
@@ -72,6 +124,13 @@ public enum AuditHelper {
             fputs("audit-helper runs as root under launchd; MirrorUse.app registers it.\n", stderr)
             exit(1)
         }
+        // Root must never run a file a user-level program can replace. (This can't stop a replaced binary,
+        // which wouldn't contain this check; MirrorUse.app not registering the helper from such a place does.)
+        let install = InstallTrust.evaluateCurrent()
+        guard install.trusted else {
+            logger.fault("refusing to run as root from a user-writable location: \(install.summary, privacy: .public)")
+            exit(78) // EX_CONFIG
+        }
         let log = AuditLog(
             directory: directory, keyStore: FileAuditKeyStore(directory: keyDirectory), mirrorToUnifiedLog: false,
             appendOnlyFiles: true, dirMode: 0o755, fileMode: 0o644, appendFlag: UInt32(SF_APPEND)
@@ -80,37 +139,25 @@ public enum AuditHelper {
         if !report.ok {
             logger.fault("audit log check failed: \(report.problems.joined(separator: " "), privacy: .public)")
         }
-        let requirement = ownRequirement()
+        let signing = CodeSigningInfo.current()
+        let requirement = signing.clientRequirement
         if requirement == nil {
-            logger.fault("helper has no code signature; refusing every connection")
+            logger.fault("helper has no usable code signature (\(signing.kind, privacy: .public)); refusing every connection")
         }
-        let delegate = ListenerDelegate(log: log, requirement: requirement)
+        let delegate = ListenerDelegate(log: log, requirement: requirement, signing: signing)
         let listener = NSXPCListener(machServiceName: label)
         listener.delegate = delegate
         listener.resume()
         withExtendedLifetime(delegate) { dispatchMain() }
     }
 
-    /// The helper's own designated requirement: clients must be signed exactly like it (same identifier and
-    /// signing certificate), which means MirrorUse.app built from this project and signed by its owner.
-    static func ownRequirement() -> String? {
-        var code: SecCode?
-        guard SecCodeCopySelf([], &code) == errSecSuccess, let code else { return nil }
-        var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode else { return nil }
-        var req: SecRequirement?
-        guard SecCodeCopyDesignatedRequirement(staticCode, [], &req) == errSecSuccess, let req else { return nil }
-        var text: CFString?
-        guard SecRequirementCopyString(req, [], &text) == errSecSuccess, let text else { return nil }
-        let s = text as String
-        // An ad-hoc signature's requirement is just a code hash: refuse rather than accept a self-signed copy.
-        return s.contains("anchor apple") ? s : nil
-    }
-
     private final class ListenerDelegate: NSObject, NSXPCListenerDelegate {
         let log: AuditLog
         let requirement: String?
-        init(log: AuditLog, requirement: String?) { self.log = log; self.requirement = requirement }
+        let signing: CodeSigningInfo
+        init(log: AuditLog, requirement: String?, signing: CodeSigningInfo) {
+            self.log = log; self.requirement = requirement; self.signing = signing
+        }
 
         func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
             guard let requirement else { return false }
@@ -118,7 +165,7 @@ public enum AuditHelper {
             // message on this connection is rejected.
             connection.setCodeSigningRequirement(requirement)
             connection.exportedInterface = NSXPCInterface(with: AuditHelperXPC.self)
-            connection.exportedObject = Service(log: log, peerPid: connection.processIdentifier)
+            connection.exportedObject = Service(log: log, peerPid: connection.processIdentifier, signing: signing)
             connection.resume()
             return true
         }
@@ -127,7 +174,10 @@ public enum AuditHelper {
     private final class Service: NSObject, AuditHelperXPC {
         let log: AuditLog
         let peerPid: pid_t
-        init(log: AuditLog, peerPid: pid_t) { self.log = log; self.peerPid = peerPid }
+        let signing: CodeSigningInfo
+        init(log: AuditLog, peerPid: pid_t, signing: CodeSigningInfo) {
+            self.log = log; self.peerPid = peerPid; self.signing = signing
+        }
 
         func append(_ entry: Data, reply: @escaping (Bool, String?) -> Void) {
             guard var e = try? JSONDecoder().decode(AuditEntry.self, from: entry) else {
@@ -137,17 +187,24 @@ public enum AuditHelper {
             if e.daemonPid != peerPid {
                 e.note = [e.note, "sent by pid \(peerPid), not the daemon pid it names"].compactMap { $0 }.joined(separator: "; ")
             }
-            log.append(e)
-            reply(true, nil)
+            // Keep the user log's sequence number, so a later start can tell the user log was cut short.
+            e.sourceSeq = e.seq
+            do {
+                _ = try log.write(e)
+                reply(true, nil)
+            } catch {
+                reply(false, "admin log write failed: \(error)")
+            }
         }
 
         func report(tail: Int, reply: @escaping (Data) -> Void) {
             let r = log.verify()
             let entries = log.tail(max(0, min(tail, 500))).compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) }
-            let out: [String: Any] = [
+            var out: [String: Any] = [
                 "ok": r.ok, "entries": r.entries, "lastSeq": r.lastSeq, "problems": r.problems,
-                "directory": r.directory, "tail": entries,
+                "directory": r.directory, "tail": entries, "paused": r.paused, "signing": signing.summary,
             ]
+            if let s = r.lastSourceSeq { out["lastSourceSeq"] = s }
             reply((try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data())
         }
     }
@@ -161,6 +218,10 @@ public final class AuditHelperClient: @unchecked Sendable {
     public private(set) var sent = 0
     public private(set) var failed = 0
     public private(set) var lastError: String?
+    /// Whether to talk to the helper at all. Set at daemon start (`AuditHelper.expected`): connecting to the
+    /// helper's Mach service makes launchd start it as root, which must not happen for a stale registration
+    /// left by a user-writable copy.
+    public var active = false
 
     private func proxy(_ onError: @escaping (Error) -> Void) -> AuditHelperXPC? {
         lock.lock(); defer { lock.unlock() }
@@ -180,18 +241,43 @@ public final class AuditHelperClient: @unchecked Sendable {
         lock.lock(); failed += 1; lastError = message; lock.unlock()
     }
 
-    /// Sends an entry without waiting (the user-level log already has it).
+    /// Sends an entry. Entries that change whether MirrorUse is paused wait (briefly) for the helper, so a
+    /// restart right after a resume or Stop doesn't race the message; others don't wait (the user-level log
+    /// already has them).
     public func send(_ entry: AuditEntry) {
-        guard let data = try? JSONEncoder().encode(entry) else { return }
-        proxy { [weak self] in self?.noteFailure($0.localizedDescription) }?.append(data) { [weak self] ok, error in
-            guard let self else { return }
-            if ok { self.lock.lock(); self.sent += 1; self.lock.unlock() } else { self.noteFailure(error ?? "rejected") }
+        guard active, let data = try? JSONEncoder().encode(entry) else { return }
+        let wait = AuditLog.pausingEvents.contains(entry.event) || AuditLog.resumingEvents.contains(entry.event)
+        let done = DispatchSemaphore(value: 0)
+        proxy { [weak self] in
+            self?.noteFailure($0.localizedDescription)
+            done.signal()
+        }?.append(data) { [weak self] ok, error in
+            if let self {
+                if ok { self.lock.lock(); self.sent += 1; self.lock.unlock() } else { self.noteFailure(error ?? "rejected") }
+            }
+            done.signal()
         }
+        if wait { _ = done.wait(timeout: .now() + 2) }
+    }
+
+    /// What the helper says about the pause state, for `AuditLog.open`: `.none` when no helper is expected,
+    /// `.unreachable` when one is expected but doesn't answer.
+    public func authority(timeout: TimeInterval = 3) -> AuditAuthority {
+        active = AuditHelper.expected
+        guard active else { return .none }
+        guard let r = report(tail: 0, timeout: timeout) else {
+            return .unreachable("the admin audit helper didn't answer")
+        }
+        let problems = r["problems"] as? [String] ?? []
+        return .state(AuditAuthority.State(
+            paused: r["paused"] as? Bool ?? true, entries: r["entries"] as? Int ?? 0,
+            lastSourceSeq: r["lastSourceSeq"] as? Int, ok: r["ok"] as? Bool ?? false, problems: problems
+        ))
     }
 
     /// The helper's own verification and its last `tail` entries, or nil when it can't be reached.
     public func report(tail: Int, timeout: TimeInterval = 3) -> [String: Any]? {
-        guard AuditHelper.status == "enabled" else { return nil }
+        guard active else { return nil }
         let done = DispatchSemaphore(value: 0)
         let box = ResultBox()
         proxy({ [weak self] error in

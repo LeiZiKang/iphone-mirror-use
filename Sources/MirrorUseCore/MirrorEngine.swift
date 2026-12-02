@@ -44,9 +44,10 @@ public final class MirrorEngine: @unchecked Sendable {
     static let unaudited: Set<String> = ["ping", "hud_state"]
 
     /// Records something the daemon or the person did outside a request (Stop button, resume, shutdown).
-    public func record(event: String, caller: CallerIdentity?, note: String? = nil) {
+    /// A failure to write calls the log's `onWriteFailure` (the daemon pauses and alerts).
+    public func record(event: String, caller: CallerIdentity?, note: String? = nil, binary: String? = nil) {
         audit?.append(AuditEntry(seq: 0, time: "", event: event, prev: "", caller: caller,
-                                 daemonPid: getpid(), daemonBuild: MirrorUseVersion.build, note: note))
+                                 daemonPid: getpid(), daemonBuild: MirrorUseVersion.build, note: note, binary: binary))
     }
 
     private func ensureNotPaused() throws {
@@ -1348,13 +1349,22 @@ public final class MirrorEngine: @unchecked Sendable {
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             .flatMap { $0["app"] as? String }
         let t0 = DispatchTime.now().uptimeNanoseconds
-        if audited {
-            // Written before anything happens, so even an action that never returns leaves a trace.
-            audit?.append(AuditEntry(
-                seq: 0, time: "", event: "request", prev: "", requestId: req.id, method: req.method, app: app,
-                params: AuditLog.summarize(params: req.paramsJSON), caller: caller,
-                daemonPid: getpid(), daemonBuild: MirrorUseVersion.build
-            ))
+        if audited, let audit {
+            // Written before anything happens, so even an action that never returns leaves a trace. A request
+            // that can't be recorded doesn't run, and the daemon pauses (`onWriteFailure`).
+            do {
+                try audit.write(AuditEntry(
+                    seq: 0, time: "", event: "request", prev: "", requestId: req.id, method: req.method, app: app,
+                    params: AuditLog.summarize(params: req.paramsJSON), caller: caller,
+                    daemonPid: getpid(), daemonBuild: MirrorUseVersion.build
+                ))
+            } catch {
+                audit.onWriteFailure?("\(error)")
+                return DaemonResponse(
+                    id: req.id, ok: false,
+                    error: "Refused: MirrorUse couldn't record this request in its audit log (\(error)), so it didn't run it and has paused. Stop and tell the person; only they can resume it."
+                )
+            }
         }
         let open = OpenActivities()
         let resp = await Self.$caller.withValue(caller) {
@@ -1452,6 +1462,10 @@ public final class MirrorEngine: @unchecked Sendable {
                 let report = audit.verify()
                 let entries = audit.tail(count).compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) }
                 var admin: [String: Any] = ["status": AuditHelper.status]
+                let install = InstallTrust.evaluateCurrent()
+                admin["installTrusted"] = install.trusted
+                admin["install"] = install.summary
+                admin["signing"] = CodeSigningInfo.current().summary
                 if let advice = AuditHelper.statusAdvice { admin["advice"] = advice }
                 let client = AuditHelperClient.shared
                 admin["sentThisSession"] = client.sent

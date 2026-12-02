@@ -27,6 +27,50 @@ public struct AuditEntry: Codable, Sendable {
     public var daemonPid: Int32
     public var daemonBuild: String
     public var note: String?
+    /// SHA-256 of the executable the daemon runs (on `daemon_start`, and on a `resume` that accepts a new build).
+    public var binary: String? = nil
+    /// In the administrator helper's copy: the entry's sequence number in the user log it came from.
+    public var sourceSeq: Int? = nil
+}
+
+/// What the administrator helper says about the pause state when the daemon starts.
+public enum AuditAuthority: Sendable {
+    /// No helper is installed for this copy (the user log alone decides).
+    case none
+    /// A helper is expected but didn't answer: start paused.
+    case unreachable(String)
+    case state(State)
+
+    public struct State: Sendable {
+        public var paused: Bool
+        public var entries: Int
+        /// The user-log sequence number of the last entry the helper received (nil for older entries).
+        public var lastSourceSeq: Int?
+        public var ok: Bool
+        public var problems: [String]
+        public init(paused: Bool, entries: Int, lastSourceSeq: Int?, ok: Bool = true, problems: [String] = []) {
+            self.paused = paused; self.entries = entries; self.lastSourceSeq = lastSourceSeq
+            self.ok = ok; self.problems = problems
+        }
+    }
+}
+
+public enum AuditWriteError: Error, CustomStringConvertible {
+    case noKey
+    case encode
+    case open(path: String, errno: Int32)
+    case write(path: String, errno: Int32)
+    case head
+
+    public var description: String {
+        switch self {
+        case .noKey: return "the log's signing key isn't available"
+        case .encode: return "the entry couldn't be encoded"
+        case let .open(path, e): return "can't open \(path): \(String(cString: strerror(e)))"
+        case let .write(path, e): return "can't write \(path): \(String(cString: strerror(e)))"
+        case .head: return "can't save the log's latest entry to the Keychain"
+        }
+    }
 }
 
 /// Where the log's secret key and its latest head are kept. The real store is the login Keychain, where
@@ -113,13 +157,28 @@ public final class AuditLog: @unchecked Sendable {
     public static let subsystem = "io.github.leizikang.iphonemirroruse"
 
     public struct Report: Codable, Sendable {
+        /// False when the log was tampered with (see `problems`).
         public let ok: Bool
         public let entries: Int
         public let lastSeq: Int
         public let problems: [String]
         public let paused: Bool
         public let directory: String
+        /// Why MirrorUse starts paused other than tampering (a pause in effect, a replaced build, the admin
+        /// helper saying so or not answering). Empty when not paused or only `problems` apply.
+        public var pauseReasons: [String] = []
+        /// "old build → new build" when the executable differs from the one last recorded.
+        public var binaryReplaced: String? = nil
+        /// User-log sequence number of the last entry in this log that came from a user log (helper copy only).
+        public var lastSourceSeq: Int? = nil
     }
+
+    /// Events after which MirrorUse stays paused until a `resume` (recorded only after the person's
+    /// Touch ID or password).
+    public static let pausingEvents: Set<String> = [
+        "pause", "stop_pressed", "tamper_detected", "binary_replaced", "audit_write_failed", "helper_unreachable",
+    ]
+    public static let resumingEvents: Set<String> = ["resume"]
 
     public let directory: URL
     private let keyStore: AuditKeyStore
@@ -132,6 +191,11 @@ public final class AuditLog: @unchecked Sendable {
     private let appendFlag: UInt32
     /// Called with each entry after it is written (the daemon forwards it to the administrator helper).
     private let onAppend: (@Sendable (AuditEntry) -> Void)?
+    /// Called (outside the lock) when an entry couldn't be written; the daemon pauses and alerts.
+    public var onWriteFailure: (@Sendable (String) -> Void)?
+    /// Looks for traces of an earlier MirrorUse log outside the files and the Keychain (the unified log),
+    /// used when both are empty. Returns a description of what it found, or nil.
+    private let priorTraceProbe: (@Sendable () -> String?)?
     private let logger = Logger(subsystem: AuditLog.subsystem, category: "audit")
     private let lock = NSLock()
     private var key: SymmetricKey?
@@ -146,7 +210,8 @@ public final class AuditLog: @unchecked Sendable {
     public init(directory: URL = AuditLog.defaultDirectory, keyStore: AuditKeyStore = KeychainAuditKeyStore(),
                 mirrorToUnifiedLog: Bool = true, appendOnlyFiles: Bool = true,
                 dirMode: mode_t = 0o700, fileMode: mode_t = 0o600, appendFlag: UInt32 = UInt32(UF_APPEND),
-                onAppend: (@Sendable (AuditEntry) -> Void)? = nil) {
+                onAppend: (@Sendable (AuditEntry) -> Void)? = nil,
+                priorTraceProbe: (@Sendable () -> String?)? = nil) {
         self.directory = directory
         self.keyStore = keyStore
         self.mirrorToUnifiedLog = mirrorToUnifiedLog
@@ -155,53 +220,111 @@ public final class AuditLog: @unchecked Sendable {
         self.fileMode = fileMode
         self.appendFlag = appendFlag
         self.onAppend = onAppend
+        self.priorTraceProbe = priorTraceProbe
     }
 
     // MARK: - Opening and verification
 
-    /// Verifies the existing log, sets up the key on first use, and records the daemon start. When the
-    /// log was tampered with (or the person or an agent had paused MirrorUse before), the returned report
-    /// says `paused`: the daemon must start paused, and only the person can resume it.
+    /// Verifies the existing log, sets up the key on first use, and records the daemon start. The returned
+    /// report says `paused` when the daemon must start paused (only the person can resume it):
+    /// - the log was tampered with (`problems`), including the log files and Keychain items both being gone
+    ///   while an earlier MirrorUse left traces elsewhere (the admin helper, the unified log);
+    /// - a pause was in effect when the daemon last stopped;
+    /// - `authority` (the admin helper) says paused, or is expected and didn't answer;
+    /// - `binaryHash` differs from the executable recorded last (MirrorUse was replaced).
     @discardableResult
-    public func open(build: String, startEvent: String = "daemon_start") -> Report {
+    public func open(build: String, startEvent: String = "daemon_start", binaryHash: String? = nil,
+                     authority: AuditAuthority = .none) -> Report {
         lock.lock()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: Int(dirMode)])
         chmod(directory.path, dirMode)
 
         var problems: [String] = []
+        var reasons: [String] = []
         let hasFiles = !logFiles().isEmpty
+        var keyWasMissing = false
         if let k = keyStore.load("hmac-key"), k.count == 32 {
             key = SymmetricKey(data: k)
         } else {
+            keyWasMissing = true
             let fresh = SymmetricKey(size: .bits256)
             key = fresh
-            _ = keyStore.save(fresh.withUnsafeBytes { Data($0) }, "hmac-key")
+            if !keyStore.save(fresh.withUnsafeBytes { Data($0) }, "hmac-key") {
+                problems.append("The log's key couldn't be saved to the Keychain.")
+            }
             if hasFiles { problems.append("The log's key is missing from the Keychain, so existing entries can't be checked.") }
         }
         let scan = scanLocked()
         problems += scan.problems
         seq = scan.lastSeq
         lastHash = scan.lastHash
-        if let head = keyStore.load("head").flatMap({ String(data: $0, encoding: .utf8) }) {
+        let head = keyStore.load("head").flatMap { String(data: $0, encoding: .utf8) }
+        if let head {
             if !scan.hashes.contains(head) {
                 problems.append("The last entry recorded in the Keychain (\(head.prefix(24))…) is missing from the files: entries were deleted or the files were cut short.")
             }
         } else if hasFiles && problems.isEmpty {
             problems.append("The Keychain has no record of the log's last entry.")
         }
+        if !hasFiles && !keyWasMissing {
+            problems.append("The log's key is in the Keychain but the log files are gone: they were deleted.")
+        }
         lock.unlock()
 
-        let paused = scan.paused || !problems.isEmpty
+        // Compare with the admin helper's copy, which no user-level program can change.
+        switch authority {
+        case .none:
+            // Files and Keychain both empty looks like a first install. Look for traces an earlier MirrorUse
+            // left where a user-level program can't erase them, so wiping both isn't a silent reset.
+            if !hasFiles && keyWasMissing, let trace = priorTraceProbe?() {
+                problems.append("The log files and its Keychain items are gone, but MirrorUse ran here before (\(trace)): they were deleted.")
+            }
+        case let .unreachable(why):
+            reasons.append("The admin audit helper is installed but didn't answer (\(why)), so the pause state can't be checked.")
+        case let .state(state):
+            if state.paused { reasons.append("The admin audit log says MirrorUse is paused.") }
+            if !state.ok {
+                reasons.append("The admin audit log's own check failed: \(state.problems.first ?? "unknown problem").")
+            }
+            if state.entries > 0 && (!hasFiles || keyWasMissing) {
+                problems.append("The admin audit log has \(state.entries) entries, but the user log \(hasFiles ? "lost its key" : "is empty"): it was deleted or reset.")
+            } else if let s = state.lastSourceSeq, s > scan.lastSeq {
+                problems.append("The admin audit log received entry #\(s), but the user log ends at #\(scan.lastSeq): entries were deleted.")
+            }
+        }
+
+        var replaced: String?
+        if let binaryHash, let last = scan.lastBinary, last != binaryHash {
+            replaced = "\(scan.lastBinaryBuild ?? "unknown build") → \(build)"
+        }
+
+        if scan.paused { reasons.insert("MirrorUse was paused (\(scan.pausedBy ?? "pause")) and hasn't been resumed.", at: 0) }
         if !problems.isEmpty {
             append(AuditEntry(seq: 0, time: "", event: "tamper_detected", prev: "", caller: nil, ok: false,
                               error: problems.joined(separator: " "), daemonPid: getpid(), daemonBuild: build,
                               note: "MirrorUse starts paused until the person resumes it."))
         }
+        if let replaced {
+            append(AuditEntry(seq: 0, time: "", event: "binary_replaced", prev: "", caller: nil,
+                              daemonPid: getpid(), daemonBuild: build,
+                              note: "MirrorUse was replaced (\(replaced)); it stays paused until the person resumes it.",
+                              binary: binaryHash))
+            reasons.append("MirrorUse was replaced (\(replaced)).")
+        }
+        if case .unreachable = authority {
+            append(AuditEntry(seq: 0, time: "", event: "helper_unreachable", prev: "", caller: nil, ok: false,
+                              daemonPid: getpid(), daemonBuild: build, note: reasons.last))
+        }
+        let paused = !problems.isEmpty || !reasons.isEmpty
         append(AuditEntry(seq: 0, time: "", event: startEvent, prev: "", caller: nil, daemonPid: getpid(),
-                          daemonBuild: build, note: paused ? "starting paused" : nil))
-        return Report(ok: problems.isEmpty, entries: scan.count, lastSeq: scan.lastSeq, problems: problems,
-                      paused: paused, directory: directory.path)
+                          daemonBuild: build, note: paused ? "starting paused" : nil, binary: binaryHash))
+        var report = Report(ok: problems.isEmpty, entries: scan.count, lastSeq: scan.lastSeq, problems: problems,
+                            paused: paused, directory: directory.path)
+        report.pauseReasons = reasons
+        report.binaryReplaced = replaced
+        report.lastSourceSeq = scan.lastSourceSeq
+        return report
     }
 
     /// Re-checks the whole log against the key and the Keychain head (for `mirror-use audit --verify`).
@@ -212,8 +335,10 @@ public final class AuditLog: @unchecked Sendable {
         if let head = keyStore.load("head").flatMap({ String(data: $0, encoding: .utf8) }), !scan.hashes.contains(head) {
             problems.append("The last entry recorded in the Keychain is missing from the files.")
         }
-        return Report(ok: problems.isEmpty, entries: scan.count, lastSeq: scan.lastSeq, problems: problems,
-                      paused: scan.paused, directory: directory.path)
+        var report = Report(ok: problems.isEmpty, entries: scan.count, lastSeq: scan.lastSeq, problems: problems,
+                            paused: scan.paused, directory: directory.path)
+        report.lastSourceSeq = scan.lastSourceSeq
+        return report
     }
 
     private struct Scan {
@@ -223,6 +348,10 @@ public final class AuditLog: @unchecked Sendable {
         var hashes: Set<String> = []
         var problems: [String] = []
         var paused = false
+        var pausedBy: String?
+        var lastBinary: String?
+        var lastBinaryBuild: String?
+        var lastSourceSeq: Int?
     }
 
     private func scanLocked() -> Scan {
@@ -246,11 +375,18 @@ public final class AuditLog: @unchecked Sendable {
                 if e.prev != s.lastHash && !(s.count == 0 && e.prev == "genesis") {
                     s.problems.append("\(where_): entry #\(e.seq) doesn't follow #\(s.lastSeq) (lines removed, added or reordered).")
                 }
-                switch e.event {
-                case "pause", "stop_pressed", "tamper_detected": s.paused = true
-                case "resume": s.paused = false
-                default: break
+                if Self.pausingEvents.contains(e.event) {
+                    s.paused = true
+                    s.pausedBy = e.event
+                } else if Self.resumingEvents.contains(e.event) {
+                    s.paused = false
+                    s.pausedBy = nil
                 }
+                if let b = e.binary, e.event == "daemon_start" || Self.resumingEvents.contains(e.event) {
+                    s.lastBinary = b
+                    s.lastBinaryBuild = e.daemonBuild
+                }
+                s.lastSourceSeq = e.sourceSeq
                 s.count += 1
                 s.lastSeq = e.seq
                 s.lastHash = hash
@@ -268,21 +404,34 @@ public final class AuditLog: @unchecked Sendable {
 
     // MARK: - Writing
 
-    /// Appends an entry (its `seq`, `time` and `prev` are filled in here) and returns its sequence number.
+    /// Appends an entry (its `seq`, `time` and `prev` are filled in here) and returns its sequence number,
+    /// or nil when it couldn't be written (then `onWriteFailure` is called).
     @discardableResult
-    public func append(_ draft: AuditEntry) -> Int {
-        lock.lock(); defer { lock.unlock() }
+    public func append(_ draft: AuditEntry) -> Int? {
+        do {
+            return try write(draft)
+        } catch {
+            onWriteFailure?("\(error)")
+            return nil
+        }
+    }
+
+    /// Like `append`, but throws when the entry couldn't be written (the caller must not go ahead with
+    /// what it was about to record). `onWriteFailure` is not called.
+    @discardableResult
+    public func write(_ draft: AuditEntry) throws -> Int {
+        lock.lock()
         if key == nil {
             if let k = keyStore.load("hmac-key"), k.count == 32 { key = SymmetricKey(data: k) }
         }
         var e = draft
-        seq += 1
-        e.seq = seq
+        e.seq = seq + 1
         e.time = Self.timestamp()
         e.prev = lastHash
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        guard let body = try? encoder.encode(e), let key else { return seq }
+        guard let key else { lock.unlock(); throw AuditWriteError.noKey }
+        guard let body = try? encoder.encode(e) else { lock.unlock(); throw AuditWriteError.encode }
         let hash = Self.sha256(body)
         let mac = Self.hmac(hash, key)
         var line = Data("\(hash)\t\(mac)\t".utf8)
@@ -291,21 +440,27 @@ public final class AuditLog: @unchecked Sendable {
 
         let file = directory.appendingPathComponent("audit-\(Self.day()).log")
         let fd = Darwin.open(file.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, fileMode)
-        if fd >= 0 {
-            flock(fd, LOCK_EX)
-            line.withUnsafeBytes { _ = Darwin.write(fd, $0.baseAddress, $0.count) }
-            fsync(fd)
-            flock(fd, LOCK_UN)
-            Darwin.close(fd)
-            fchmod(fd, fileMode)
-            if appendOnlyFiles { chflags(file.path, appendFlag) }
+        guard fd >= 0 else { let err = errno; lock.unlock(); throw AuditWriteError.open(path: file.path, errno: err) }
+        flock(fd, LOCK_EX)
+        let written = line.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        let writeErrno = errno
+        let synced = fsync(fd) == 0
+        fchmod(fd, fileMode) // before close: on a closed descriptor this does nothing
+        flock(fd, LOCK_UN)
+        Darwin.close(fd)
+        if appendOnlyFiles { chflags(file.path, appendFlag) }
+        guard written == line.count, synced else {
+            lock.unlock()
+            throw AuditWriteError.write(path: file.path, errno: written < 0 ? writeErrno : EIO)
         }
+        seq = e.seq
         lastHash = hash
-        _ = keyStore.save(Data("\(seq):\(hash)".utf8), "head")
+        let headSaved = keyStore.save(Data("\(seq):\(hash)".utf8), "head")
+        lock.unlock()
         if mirrorToUnifiedLog {
             let c = e.caller
             let summary = [
-                "seq=\(seq)", "event=\(e.event)", e.method.map { "method=\($0)" }, e.app.map { "app=\($0)" },
+                "seq=\(e.seq)", "event=\(e.event)", e.method.map { "method=\($0)" }, e.app.map { "app=\($0)" },
                 c?.agent.map { "agent=\($0)" }, c?.model.map { "model=\($0)" }, c?.effort.map { "effort=\($0)" },
                 c?.sessionId.map { "session=\($0)" }, c?.agentPid.map { "agentPid=\($0)" },
                 c.map { "peerPid=\($0.peerPid)" }, e.ok.map { "ok=\($0)" }, "hash=\(hash.prefix(16))",
@@ -313,7 +468,38 @@ public final class AuditLog: @unchecked Sendable {
             logger.notice("\(summary, privacy: .public)")
         }
         onAppend?(e)
-        return seq
+        // The entry is in the file, but without the head a later start would report tampering.
+        guard headSaved else { throw AuditWriteError.head }
+        return e.seq
+    }
+
+    /// Searches the unified log (kept by macOS; only an administrator can erase it) for entries an earlier
+    /// MirrorUse daemon wrote, within its retention (usually days to a few weeks). Returns a short
+    /// description of the newest one found, or nil.
+    public static func unifiedLogTrace(days: Int = 30, timeout: TimeInterval = 30) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+        proc.arguments = ["show", "--style", "ndjson", "--last", "\(days)d", "--predicate",
+                          "subsystem == \"\(subsystem)\" AND category == \"audit\" AND eventMessage BEGINSWITH \"seq=\""]
+        let out = Pipe()
+        proc.standardOutput = out
+        proc.standardError = FileHandle.nullDevice
+        do { try proc.run() } catch { return nil }
+        let timer = DispatchSource.makeTimerSource(queue: .global())
+        timer.schedule(deadline: .now() + timeout)
+        timer.setEventHandler { if proc.isRunning { proc.terminate() } }
+        timer.resume()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        timer.cancel()
+        var found: String?
+        for line in data.split(separator: 0x0A) {
+            guard let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  let msg = obj["eventMessage"] as? String, msg.hasPrefix("seq=") else { continue }
+            let when = (obj["timestamp"] as? String).map { String($0.prefix(19)) } ?? "?"
+            found = "unified log entry at \(when): \(msg.prefix(60))"
+        }
+        return found
     }
 
     /// The last `count` entries' JSON, oldest first.
