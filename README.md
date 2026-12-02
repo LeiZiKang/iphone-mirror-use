@@ -91,11 +91,21 @@ cd iphone-mirror-use
 
 This builds the tool, installs `~/Applications/MirrorUse.app` and links the command `~/.local/bin/mirror-use` (add `~/.local/bin` to your `PATH` if it isn't). MirrorUse appears in the Dock.
 
+`~/Applications` is writable by your account, so any program running as you can replace MirrorUse there. That copy runs without the admin-protected audit log (see [Safety](#safety-every-action-is-visible-recorded-and-stoppable)). For the full protection, install a root-owned copy instead:
+
+```bash
+./scripts/build-app.sh --system
+```
+
+It builds and signs a copy, then prints the `sudo` commands that install it to `/Library/Application Support/MirrorUse/MirrorUse.app` (owned by root). The script never runs `sudo` itself: run the printed commands yourself, in your own terminal, right after the build. `/Applications` isn't used because on macOS any administrator account can rename items there.
+
 ### 2. Grant permissions (once)
 
 Open the MirrorUse window (click its Dock icon, or run `mirror-use window`). It lists **Accessibility** and **Screen & System Audio Recording**; click **Open Settings** next to each one that isn't granted and turn MirrorUse on. If MirrorUse isn't in the list, click **+** and pick it, or use **Show MirrorUse in Finder** and drag it in. Click **Restart MirrorUse** if Screen Recording still shows as missing.
 
-Permissions survive rebuilds as long as the app is signed with the same certificate. `build-app.sh` picks your `Apple Development` certificate automatically (or set `MIRROR_USE_SIGN_ID`). An ad-hoc signed build loses them on every rebuild.
+Permissions survive rebuilds as long as the app is signed with the same certificate. `build-app.sh` picks a `Developer ID Application` certificate if you have one, otherwise your `Apple Development` certificate (or set `MIRROR_USE_SIGN_ID`). An ad-hoc signed build loses them on every rebuild.
+
+**Protect the signing key.** macOS (permissions, the Keychain item holding the log's key, the admin helper) recognises MirrorUse only by its signature. Anyone who can sign with your certificate can build a copy that macOS treats as MirrorUse. If the private key sits in your login keychain and can be used without asking, any agent with a shell can do that. In Keychain Access, open the certificate's private key › Access Control and choose to confirm every use (or move the key to a separate keychain you keep locked), and use a Developer ID certificate: the admin helper then accepts only Developer ID code from your team.
 
 ### 3. Verify
 
@@ -160,14 +170,26 @@ A tool that can read and operate any app on your Mac needs limits that an agent 
 
 - **One place runs actions.** Agents (MCP or CLI) only send requests; every action runs inside MirrorUse.app. There is no in-process mode (`--direct` was removed), so nothing skips the glow or the log.
 - **Every action is shown.** The glow around the operated window can't be switched off. While anything runs, a list floats above everything on every screen: which apps are being operated, by which agent (model and effort), for how long, with a red **Stop all agents** button. It never takes focus, and it stays out of screenshots.
-- **Stop is final until you say so.** Stop (or `mirror-use pause`, or the menu bar) blocks new actions and ends running batches, packs and waits at their next step. Only you can resume: from the menu bar or the MirrorUse window, confirmed with Touch ID or your password. `mirror-use resume` and the socket refuse it. The pause survives quitting or killing MirrorUse.
-- **Every request is recorded, by the app, not by the agent.** Who asked comes from the kernel: the process connected to the socket, traced up to the agent that started it. The log records the agent (Claude Code, Codex, Gemini, …), its code signature, its model, reasoning effort and session ID (from the agent's own launch arguments, which a request can't change), the host app, the project folder, the time, the request (long text shortened) and the result. Each request is written before it runs and again when it finishes.
-- **The log shows tampering.** Entries live in `~/Library/Application Support/MirrorUse/audit/` (append-only files). Each line is hash-chained to the one before and signed with a key kept in your Keychain for MirrorUse.app only; the newest entry is also noted in the Keychain. Changed, inserted, reordered or deleted lines are detected. MirrorUse then starts paused and tells you on the floating list. A copy of each entry also goes to the macOS unified log, which only an administrator can erase: `log show --predicate 'subsystem == "io.github.leizikang.iphonemirroruse"'`.
+- **Stop is final until you say so.** Stop (or `mirror-use pause`, or the menu bar) blocks new actions and ends running batches, packs and waits at their next step. Only you can resume: from the menu bar or the MirrorUse window, confirmed with Touch ID or your password. `mirror-use resume` and the socket refuse it. The pause survives quitting or killing MirrorUse. How hard it is to clear in other ways depends on the install; see [What the guarantees depend on](#what-the-guarantees-depend-on).
+- **Every request is recorded, by the app, not by the agent.** Who asked comes from the kernel: the process connected to the socket, traced up to the agent that started it. The log records the agent (Claude Code, Codex, Gemini, …), its code signature, its model, reasoning effort and session ID (from the agent's own launch arguments, which a request can't change), the host app, the project folder, the time, the request (long text shortened) and the result. Each request is written before it runs and again when it finishes. If the entry can't be written, the request is refused, MirrorUse pauses and the floating list says why.
+- **The log shows tampering.** Entries live in `~/Library/Application Support/MirrorUse/audit/` (append-only files). Each line is hash-chained to the one before and signed with a key kept in your Keychain; the newest entry is also noted in the Keychain. Changed, inserted, reordered or deleted lines are detected, and so are deleted log files when the key is still there. MirrorUse then starts paused and tells you on the floating list. A copy of each entry also goes to the macOS unified log, which only an administrator can erase: `log show --predicate 'subsystem == "io.github.leizikang.iphonemirroruse"'`. When the files and the Keychain items are both gone, MirrorUse looks there (and in the admin copy) for earlier entries before treating it as a first install.
+- **A new build needs your OK.** When the installed MirrorUse is replaced (a rebuild, an update, or anything else), the running app doesn't switch to it: agents pause and the floating list and menu bar say "MirrorUse was replaced (old build → new build)". Resume (Touch ID or password) to accept it; MirrorUse then restarts into the new build. A replaced copy started some other way also starts paused, because the log records which executable last ran. The event is in the audit log with both build numbers.
 - **Some apps are off limits.** Agents can't read, operate or register MirrorUse itself, System Settings, Keychain Access, Passwords, password managers, Terminal and other terminals, Script Editor, Automator, Shortcuts, Activity Monitor, agent apps (Claude, Codex/ChatGPT, Antigravity, Cursor, VS Code, Windsurf) or Surge. These are where an agent could approve its own permissions, run shell commands, read secrets or change network protection. The list is built in; there is no setting an agent could change.
 
-- **A copy no program running as you can delete.** MirrorUse.app installs a small helper that runs as root (approve it once: System Settings › General › Login Items & Extensions › Allow in the Background, administrator password). It keeps its own chain in `/Library/Application Support/MirrorUse/audit`: the folder belongs to root, the files are system append-only (they can't be deleted, cut or renamed, even with `rm`), and its signing key is readable by root only. It accepts entries only from a process signed exactly like MirrorUse.app. Until you approve it, `mirror-use doctor`, `mirror-use audit` and the floating list say the admin copy is off.
+- **An admin copy and an admin-held pause (root-owned install only).** When MirrorUse is installed root-owned (`./scripts/build-app.sh --system`), it registers a small helper that runs as root (approve it once: System Settings › General › Login Items & Extensions › Allow in the Background, administrator password). It keeps its own chain in `/Library/Application Support/MirrorUse/audit`: the folder belongs to root, the files are system append-only (they can't be deleted, cut or renamed, even with `rm`), and its signing key is readable by root only. It also decides whether MirrorUse is paused: at start, MirrorUse asks it, and starts paused if it says so, doesn't answer, or holds entries your user log no longer has. From a user-writable location (such as `~/Applications`) MirrorUse never registers the helper, removes a registration an older version made there, and the helper refuses to run; `mirror-use doctor`, `mirror-use audit` and the floating list say the admin copy is off and why.
 
-Check the logs with `mirror-use audit [--tail N]`: it verifies both chains and prints the latest entries.
+Check the logs with `mirror-use audit [--tail N]`: it verifies both chains and prints the latest entries. `mirror-use doctor` shows the install location and how MirrorUse is signed.
+
+### What the guarantees depend on
+
+| | Root-owned install, helper approved, signing key needs your OK | Install in `~/Applications` (no helper) |
+|---|---|---|
+| A program running as you replaces MirrorUse | Can't (root-owned files) | Can; agents pause until you accept the new build, unless that build was changed to skip the check (see the signing key) |
+| …deletes or edits the user log | Detected; the admin copy still has every entry; MirrorUse starts paused | Detected while the key or unified-log entries remain; if the files, both Keychain items and the unified-log retention (days to weeks) are all gone, it looks like a first install |
+| …clears a pause | Can't: the admin helper holds it | Can, by deleting the log files and both Keychain items once the unified log no longer has MirrorUse entries |
+| …reads the log's key or forges entries | Only with your signing key | Only with your signing key |
+
+**The signing key is the root of trust.** Permissions, the Keychain item and the admin helper all recognise MirrorUse by its signature. If your certificate's private key can be used without asking you (the default for a certificate in the login keychain), any agent with a shell can sign its own program as MirrorUse: read the log's key, write fake entries, and, with a root-owned install, still not replace the installed app but send the admin helper fake entries, including a resume. Set the key to ask on every use (see [Install](#2-grant-permissions-once)).
 
 **What this does not cover.** Anything running as root (or an administrator who chooses to) can still change the admin copy. The admin copy starts when you approve the helper; earlier entries exist only in your user copy and the unified log. MirrorUse also can't stop an agent whose own host app (a terminal, an IDE) has Accessibility permission from operating apps directly, without MirrorUse: grant Accessibility and Screen Recording only to MirrorUse.app.
 
@@ -187,10 +209,10 @@ Check the logs with `mirror-use audit [--tail N]`: it verifies both chains and p
 
 ```bash
 git pull
-./scripts/build-app.sh
+./scripts/build-app.sh            # or --system, then run the printed sudo commands
 ```
 
-Agents keep working: the background app and every connected MCP server switch to the new build on their own. `mirror-use --version`, `mirror-use doctor` and the `build` field of `mirror_status` show which build is running.
+Agents pause until you accept the new build: resume from the menu bar or the MirrorUse window (Touch ID or password), and MirrorUse restarts into it. Connected MCP servers (which only pass requests to the app) switch to the new build on their own. `mirror-use --version`, `mirror-use doctor` and the `build` field of `mirror_status` show which build is running.
 
 ## Troubleshooting
 
@@ -205,6 +227,8 @@ Agents keep working: the background app and every connected MCP server switch to
 | Xcode Build / Run does nothing (`WARNING:` after `--settle`) | Xcode runs those only when it is in front: add `--foreground`. If a command fails with "is showing a dialog", someone has to answer that dialog first. |
 | MirrorUse is paused and an agent can't resume it | By design: resume from the menu bar or the MirrorUse window (Touch ID or password). |
 | `<App> is protected` | Agents can't operate that app through MirrorUse; do that step yourself. |
+| The floating list says "MirrorUse was replaced" | A new build was installed. If you installed it, resume (Touch ID or password); if you didn't, find out what replaced it first. |
+| `doctor` says the admin audit log is OFF (install location is user-writable) | Install with `./scripts/build-app.sh --system` and run the printed commands, then approve MirrorUse in Login Items. |
 | The floating list says the audit log check failed | Run `mirror-use audit` to see which entries failed, then resume from the menu bar once you've looked. |
 | An agent seems to run old code | Compare `mirror-use --version` with `git log -1`; rerun `./scripts/build-app.sh`. |
 

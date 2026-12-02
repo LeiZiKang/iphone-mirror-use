@@ -69,11 +69,21 @@ cd iphone-mirror-use
 
 会编译工具、安装 `~/Applications/MirrorUse.app`，并链接命令 `~/.local/bin/mirror-use`（`~/.local/bin` 不在 `PATH` 里的话请加上）。装好后 MirrorUse 出现在 Dock 里。
 
+`~/Applications` 你的账户可以写，所以任何以你身份运行的程序都能替换那里的 MirrorUse，这样装的副本没有管理员保护的审计日志（见[安全](#安全每个操作都看得见有记录能叫停)）。要完整的保护，改装一份属于 root 的副本：
+
+```bash
+./scripts/build-app.sh --system
+```
+
+它会编译并签名一份，然后打印出把它装到 `/Library/Application Support/MirrorUse/MirrorUse.app`（属于 root）的 `sudo` 命令。脚本自己不会运行 `sudo`：编译完马上在你自己的终端里运行这些命令。不用 `/Applications`，是因为在 macOS 上任何管理员账户都能给那里的东西改名。
+
 ### 2. 授权（只需一次）
 
 打开 MirrorUse 窗口（点 Dock 图标，或运行 `mirror-use window`）。窗口里列出「辅助功能」和「录屏与系统录音」两项，哪项没授权就点旁边的 **Open Settings**，在打开的设置页里把 MirrorUse 打开。列表里没有 MirrorUse 的话，点 **+** 选中它，或点 **Show MirrorUse in Finder** 把它拖进去。录屏授权后仍显示未授权，点 **Restart MirrorUse**。
 
-只要每次用同一个证书签名，重新编译不会丢权限。`build-app.sh` 会自动使用你的 `Apple Development` 证书（也可以设置 `MIRROR_USE_SIGN_ID`）；临时签名（ad-hoc）每次编译都会丢权限。
+只要每次用同一个证书签名，重新编译不会丢权限。`build-app.sh` 优先使用 `Developer ID Application` 证书，没有就用你的 `Apple Development` 证书（也可以设置 `MIRROR_USE_SIGN_ID`）；临时签名（ad-hoc）每次编译都会丢权限。
+
+**保护好签名私钥。** macOS（权限、存日志密钥的钥匙串条目、管理员助手）只凭签名认 MirrorUse。谁能用你的证书签名，谁就能做出一份被 macOS 当成 MirrorUse 的程序。如果私钥放在登录钥匙串里、使用时不询问，任何有 shell 的 Agent 都能做到。在「钥匙串访问」里打开这张证书的私钥 › 访问控制，改成每次使用都要确认（或者把私钥放进一个平时锁着的单独钥匙串），并使用 Developer ID 证书：这样管理员助手只接受你的团队用 Developer ID 签名的程序。
 
 ### 3. 检查
 
@@ -138,14 +148,26 @@ Gemini CLI（`~/.gemini/settings.json`）、Antigravity、Claude Desktop、Curso
 
 - **只有一个地方执行操作。** Agent（MCP 或命令行）只发请求，所有操作都在 MirrorUse.app 里执行。没有进程内模式（`--direct` 已移除），所以没有操作能跳过光效和日志。
 - **每个操作都会显示。** 被操作窗口周围的光效不能关闭。只要有操作在进行，所有屏幕最上层都会浮出一个列表：正在操作哪些 App、由哪个 Agent（模型和 effort）操作、已经多久，还有红色的 **Stop all agents** 按钮。它不抢焦点，也不会出现在截图里。
-- **停下后只有你能恢复。** Stop（或 `mirror-use pause`、菜单栏）会拦住所有新操作，正在跑的 batch、经验包和等待会在下一步结束。只有你能恢复：在菜单栏或 MirrorUse 窗口里点恢复，再用 Touch ID 或密码确认；`mirror-use resume` 和 socket 都会拒绝。退出或杀掉 MirrorUse 后，暂停状态依然保留。
-- **每个请求都有记录，由 App 记，不由 Agent 记。** 谁发的请求由内核告诉 App：连上 socket 的进程，一路追到启动它的 Agent。日志记录 Agent（Claude Code、Codex、Gemini……）、它的代码签名、模型、effort 和会话 ID（取自 Agent 自己的启动参数，请求改不了）、宿主 App、项目目录、时间、请求内容（长文本截断）和结果。每个请求在执行前写一条，结束后再写一条。
-- **日志被改动会被发现。** 日志在 `~/Library/Application Support/MirrorUse/audit/`（只能追加的文件）。每行和上一行用哈希串起来，并用一把只有 MirrorUse.app 能读的钥匙串密钥签名；最新一条也记在钥匙串里。改、插、调换或删除行都会被发现，MirrorUse 随后以暂停状态启动，并在浮动列表里提示你。每条记录还会同步一份到 macOS 统一日志，只有管理员能清除：`log show --predicate 'subsystem == "io.github.leizikang.iphonemirroruse"'`。
+- **停下后只有你能恢复。** Stop（或 `mirror-use pause`、菜单栏）会拦住所有新操作，正在跑的 batch、经验包和等待会在下一步结束。只有你能恢复：在菜单栏或 MirrorUse 窗口里点恢复，再用 Touch ID 或密码确认；`mirror-use resume` 和 socket 都会拒绝。退出或杀掉 MirrorUse 后，暂停状态依然保留。用别的办法能不能清掉暂停，取决于安装方式，见[这些保证的前提](#这些保证的前提)。
+- **每个请求都有记录，由 App 记，不由 Agent 记。** 谁发的请求由内核告诉 App：连上 socket 的进程，一路追到启动它的 Agent。日志记录 Agent（Claude Code、Codex、Gemini……）、它的代码签名、模型、effort 和会话 ID（取自 Agent 自己的启动参数，请求改不了）、宿主 App、项目目录、时间、请求内容（长文本截断）和结果。每个请求在执行前写一条，结束后再写一条。记录写不进去时，这个请求会被拒绝，MirrorUse 暂停，并在浮动列表里说明原因。
+- **日志被改动会被发现。** 日志在 `~/Library/Application Support/MirrorUse/audit/`（只能追加的文件）。每行和上一行用哈希串起来，并用钥匙串里的密钥签名；最新一条也记在钥匙串里。改、插、调换或删除行都会被发现；密钥还在而日志文件被删，也会被发现。MirrorUse 随后以暂停状态启动，并在浮动列表里提示你。每条记录还会同步一份到 macOS 统一日志，只有管理员能清除：`log show --predicate 'subsystem == "io.github.leizikang.iphonemirroruse"'`。日志文件和钥匙串条目都没了时，MirrorUse 会先去统一日志（以及管理员副本）里找以前的记录，找到就不当作首次安装。
+- **换新版要你点头。** 安装的 MirrorUse 被替换后（重新编译、升级或别的原因），正在运行的 App 不会自己切过去：Agent 全部暂停，浮动列表和菜单栏提示「MirrorUse was replaced（旧版本 → 新版本）」。你恢复（Touch ID 或密码）就是接受新版，MirrorUse 随后重启到新版本。用别的方式直接启动被替换的副本，也会以暂停状态启动，因为日志记着上次运行的是哪个可执行文件。审计日志会记下这件事和新旧版本号。
 - **有些 App 不让 Agent 碰。** Agent 不能读取、操作或登记：MirrorUse 自己、系统设置、钥匙串访问、密码 App、密码管理器、终端类 App、脚本编辑器、自动操作、快捷指令、活动监视器、Agent 类 App（Claude、Codex/ChatGPT、Antigravity、Cursor、VS Code、Windsurf）和 Surge。这些地方能让 Agent 批准自己的权限、执行命令、读到密码或改网络保护。名单写在代码里，没有 Agent 能改的设置。
 
-- **有一份以你身份运行的程序删不掉的副本。** MirrorUse.app 会装一个以 root 运行的小助手（只需批准一次：系统设置 › 通用 › 登录项与扩展 › 允许在后台，输入管理员密码）。它在 `/Library/Application Support/MirrorUse/audit` 里单独记一条链：目录属于 root，文件带系统级只追加标志（用 `rm` 也删不掉、截不断、改不了名），签名密钥只有 root 能读。它只接受与 MirrorUse.app 签名完全一致的进程发来的记录。批准之前，`mirror-use doctor`、`mirror-use audit` 和浮动列表都会提示这份副本没开。
+- **管理员副本和由管理员助手掌握的暂停（仅限属于 root 的安装）。** 用 `./scripts/build-app.sh --system` 装成属于 root 的副本后，MirrorUse 会登记一个以 root 运行的小助手（只需批准一次：系统设置 › 通用 › 登录项与扩展 › 允许在后台，输入管理员密码）。它在 `/Library/Application Support/MirrorUse/audit` 里单独记一条链：目录属于 root，文件带系统级只追加标志（用 `rm` 也删不掉、截不断、改不了名），签名密钥只有 root 能读。暂停与否也由它说了算：MirrorUse 启动时会问它，它说暂停、不回答、或者它有而用户日志里没有的记录，MirrorUse 都以暂停状态启动。装在用户可写的位置（比如 `~/Applications`）时，MirrorUse 不会登记助手，会撤掉旧版本在那里登记的助手，助手自己也拒绝运行；`mirror-use doctor`、`mirror-use audit` 和浮动列表会提示管理员副本没开以及原因。
 
-用 `mirror-use audit [--tail N]` 检查日志：它会校验两条链，并显示最近的记录。
+用 `mirror-use audit [--tail N]` 检查日志：它会校验两条链，并显示最近的记录。`mirror-use doctor` 会显示安装位置和签名方式。
+
+### 这些保证的前提
+
+| | 属于 root 的安装 + 已批准助手 + 签名私钥使用时要你确认 | 装在 `~/Applications`（没有助手） |
+|---|---|---|
+| 以你身份运行的程序替换 MirrorUse | 做不到（文件属于 root） | 做得到；Agent 会暂停，直到你接受新版，除非新版被改成跳过这项检查（见签名私钥） |
+| ……删除或修改用户日志 | 会被发现；管理员副本里每条都在；MirrorUse 以暂停状态启动 | 密钥或统一日志里的记录还在时会被发现；日志文件、两条钥匙串条目都删掉，且统一日志的保留期（几天到几周）也过了，就看起来像首次安装 |
+| ……清掉暂停 | 做不到：暂停由管理员助手掌握 | 做得到：统一日志里没有 MirrorUse 记录后，删掉日志文件和两条钥匙串条目即可 |
+| ……读日志密钥或伪造记录 | 只有拿到你的签名私钥才行 | 只有拿到你的签名私钥才行 |
+
+**签名私钥是信任的根。** 权限、钥匙串条目和管理员助手都凭签名认 MirrorUse。如果证书私钥使用时不询问你（登录钥匙串里的证书默认如此），任何有 shell 的 Agent 都能把自己的程序签成 MirrorUse：读到日志密钥、写假记录；在属于 root 的安装下，它仍然换不掉已安装的 App，但能给管理员助手发假记录，包括恢复。把私钥设成每次使用都询问（见[授权](#2-授权只需一次)）。
 
 **还防不住的。** 以 root 运行的程序（或者管理员自己）仍然可以改这份副本。这份副本从你批准助手时开始记录，之前的记录只在用户副本和统一日志里。另外，如果某个 Agent 的宿主 App（终端、IDE）自己有辅助功能权限，它可以不经过 MirrorUse 直接操作 App：辅助功能和屏幕录制权限只给 MirrorUse.app。
 
@@ -165,10 +187,10 @@ Gemini CLI（`~/.gemini/settings.json`）、Antigravity、Claude Desktop、Curso
 
 ```bash
 git pull
-./scripts/build-app.sh
+./scripts/build-app.sh            # 或 --system，然后运行打印出的 sudo 命令
 ```
 
-Agent 不用重连：后台 App 和所有已连接的 MCP 服务会自己切到新版本。`mirror-use --version`、`mirror-use doctor` 以及 `mirror_status` 的 `build` 字段会显示当前运行的是哪一版。
+Agent 会暂停，直到你接受新版：在菜单栏或 MirrorUse 窗口里恢复（Touch ID 或密码），MirrorUse 随后重启到新版本。已连接的 MCP 服务（只负责把请求转给 App）会自己切到新版本。`mirror-use --version`、`mirror-use doctor` 以及 `mirror_status` 的 `build` 字段会显示当前运行的是哪一版。
 
 ## 常见问题
 
@@ -183,6 +205,8 @@ Agent 不用重连：后台 App 和所有已连接的 MCP 服务会自己切到�
 | 菜单栏里看不到 MirrorUse | 菜单栏放不下时 macOS 会隐藏图标。在 MirrorUse 窗口里改为显示在 **Dock**。 |
 | MirrorUse 暂停了，Agent 恢复不了 | 设计如此：在菜单栏或 MirrorUse 窗口里恢复（Touch ID 或密码）。 |
 | `<App> is protected` | Agent 不能通过 MirrorUse 操作这个 App，这一步请自己做。 |
+| 浮动列表提示「MirrorUse was replaced」 | 装了新版。是你装的就恢复（Touch ID 或密码）；不是你装的，先查清是什么替换了它。 |
+| `doctor` 显示管理员审计日志 OFF（安装位置用户可写） | 用 `./scripts/build-app.sh --system` 安装并运行打印出的命令，再到登录项里批准 MirrorUse。 |
 | 浮动列表提示审计日志校验失败 | 运行 `mirror-use audit` 看哪些记录有问题，看过后在菜单栏恢复。 |
 | Agent 好像在用旧代码 | 对比 `mirror-use --version` 和 `git log -1`，重新运行 `./scripts/build-app.sh`。 |
 
