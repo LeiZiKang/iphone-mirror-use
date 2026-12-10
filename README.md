@@ -1,5 +1,5 @@
 <p align="right">
-  <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
+  <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a> · <a href="https://leizikang.github.io/iphone-mirror-use/">Website</a> · <a href="./CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">

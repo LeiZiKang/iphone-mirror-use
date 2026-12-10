@@ -1,0 +1,824 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>iphone-mirror-use — Background iPhone Mirroring &amp; Mac Automation for AI Agents</title>
+  <meta name="description" content="Fast, non-intrusive macOS iPhone Mirroring and Mac app automation for AI agents. Zero focus stealing, zero cursor hijacking, Apple Vision @ref snapshots, guarded managed clipboard, and an unhideable Metal activity glow." />
+  <link rel="icon" type="image/png" href="./icon.png" />
+  <style>
+    :root {
+      --bg: #08080d;
+      --bg-elev: #11111a;
+      --bg-card: rgba(20, 20, 31, 0.78);
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --fg: #f4f3fa;
+      --fg-muted: #9e9cb3;
+      --fg-dim: #737089;
+      --accent-a: #6b52ff;
+      --accent-b: #b392ff;
+      --accent-glow: rgba(124, 98, 255, 0.42);
+      --amber: #f59e0b;
+      --green: #34d399;
+      --red: #f87171;
+      --radius: 16px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+      --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; background: var(--bg); color: var(--fg); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+    body {
+      min-height: 100vh;
+      background:
+        radial-gradient(900px 520px at 50% -80px, rgba(114, 88, 255, 0.22), transparent 65%),
+        radial-gradient(600px 420px at 85% 22%, rgba(92, 130, 255, 0.10), transparent 70%),
+        var(--bg);
+      line-height: 1.6;
+      overflow-x: hidden;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    code, pre { font-family: var(--font-mono); }
+
+    .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+    /* Nav */
+    header.nav {
+      position: sticky; top: 0; z-index: 40;
+      backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+      background: rgba(8, 8, 13, 0.72);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px; letter-spacing: -0.01em; }
+    .brand img { width: 28px; height: 28px; border-radius: 7px; }
+    .nav-links { display: flex; align-items: center; gap: 22px; font-size: 13.5px; color: var(--fg-muted); }
+    .nav-links a:hover { color: var(--fg); }
+    .nav-actions { display: flex; align-items: center; gap: 10px; }
+    .lang-toggle {
+      display: inline-flex; padding: 3px; border-radius: 999px;
+      background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border);
+    }
+    .lang-toggle button {
+      border: 0; background: transparent; color: var(--fg-muted); cursor: pointer;
+      font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 999px; transition: 0.18s;
+    }
+    .lang-toggle button.active { background: rgba(255, 255, 255, 0.13); color: var(--fg); }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+      font-size: 13.5px; font-weight: 550; padding: 9px 16px; border-radius: 10px;
+      border: 1px solid var(--border-strong); background: rgba(255, 255, 255, 0.05); color: var(--fg);
+      transition: transform 0.14s ease, background 0.18s ease, border-color 0.18s ease;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.10); border-color: rgba(255, 255, 255, 0.25); }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent-a), #8c6cff);
+      border-color: rgba(185, 165, 255, 0.45);
+      box-shadow: 0 8px 28px rgba(107, 82, 255, 0.35);
+    }
+    .btn-primary:hover { filter: brightness(1.08); }
+
+    /* Hero */
+    .hero { padding: 68px 0 48px; }
+    .hero-grid { display: grid; grid-template-columns: 1.08fr 0.92fr; gap: 44px; align-items: center; }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 500;
+      color: #d6ccff; background: rgba(124, 98, 255, 0.14); border: 1px solid rgba(154, 130, 255, 0.30);
+      margin-bottom: 18px;
+    }
+    .eyebrow .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent-b); box-shadow: 0 0 10px var(--accent-b); }
+    h1 {
+      font-size: clamp(34px, 4.4vw, 52px); line-height: 1.08; letter-spacing: -0.032em; font-weight: 700;
+      margin-bottom: 18px;
+    }
+    .grad-text {
+      background: linear-gradient(125deg, #ffffff 10%, #c8b8ff 60%, #8f77ff 100%);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .hero-sub { font-size: 16.5px; color: var(--fg-muted); max-width: 560px; margin-bottom: 26px; }
+    .hero-cta { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 22px; }
+
+    .install-box {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      background: rgba(15, 15, 24, 0.92); border: 1px solid var(--border-strong);
+      border-radius: 12px; padding: 11px 14px; max-width: 560px;
+    }
+    .install-box code { font-size: 12.5px; color: #dcd8f5; white-space: nowrap; overflow-x: auto; }
+    .copy-btn {
+      flex-shrink: 0; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.06);
+      color: var(--fg); border-radius: 8px; padding: 5px 10px; font-size: 12px; cursor: pointer;
+    }
+    .copy-btn:hover { background: rgba(255, 255, 255, 0.14); }
+
+    .stats-row { display: flex; flex-wrap: wrap; gap: 22px; margin-top: 22px; font-size: 13px; color: var(--fg-muted); }
+    .stats-row strong { color: var(--fg); font-weight: 600; }
+
+    /* Interactive Demo Panel */
+    .demo-stage {
+      position: relative;
+      background: linear-gradient(180deg, rgba(22, 22, 34, 0.9), rgba(13, 13, 21, 0.96));
+      border: 1px solid var(--border-strong); border-radius: 22px; padding: 20px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    }
+    .demo-topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; }
+    .theme-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .theme-pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+      font-size: 11.5px; cursor: pointer; color: var(--fg-muted);
+      background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border);
+    }
+    .theme-pill.active { color: var(--fg); border-color: rgba(255, 255, 255, 0.30); background: rgba(255, 255, 255, 0.10); }
+    .swatch { width: 8px; height: 8px; border-radius: 50%; }
+    .stop-btn {
+      padding: 4px 11px; border-radius: 999px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+      border: 1px solid rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.16); color: #fecaca;
+    }
+    .stop-btn.paused {
+      border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.2); color: #fde68a;
+    }
+
+    .demo-body { display: grid; grid-template-columns: 185px 1fr; gap: 16px; align-items: stretch; }
+    .phone-wrap { position: relative; padding-top: 26px; display: flex; flex-direction: column; align-items: center; }
+    .hud-capsule {
+      position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+      white-space: nowrap; font-size: 10.5px; font-weight: 550; padding: 4px 10px; border-radius: 999px;
+      background: rgba(18, 18, 28, 0.95); border: 1px solid var(--border-strong); color: var(--fg);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45); z-index: 5;
+    }
+    .phone-frame {
+      position: relative; width: 176px; height: 336px; border-radius: 30px; padding: 10px;
+      background: #0d0d16; border: 2px solid var(--accent-a);
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08) inset, 0 0 28px var(--accent-glow), 0 0 56px rgba(107, 82, 255, 0.18);
+      transition: border-color 0.25s, box-shadow 0.25s; overflow: hidden;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .phone-frame.paused {
+      border-color: var(--amber);
+      box-shadow: 0 0 26px rgba(245, 158, 11, 0.42);
+    }
+    .notch { width: 52px; height: 12px; border-radius: 999px; background: #050509; margin: 2px auto 6px; }
+    .phone-msg { font-size: 10.5px; padding: 7px 9px; border-radius: 11px; background: rgba(255, 255, 255, 0.07); color: #dcdaf0; }
+    .phone-msg.me { background: rgba(124, 98, 255, 0.28); align-self: flex-end; max-width: 92%; }
+    .phone-input {
+      margin-top: auto; border-radius: 12px; padding: 8px 9px; font-size: 10.5px; min-height: 52px;
+      background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.14); color: var(--fg);
+      word-break: break-word; transition: border-color 0.2s;
+    }
+    .phone-input.active { border-color: var(--accent-b); background: rgba(124, 98, 255, 0.12); }
+    .ref-tag {
+      display: inline-block; font-family: var(--font-mono); font-size: 9px; padding: 1px 4px;
+      border-radius: 4px; background: #e84317; color: #fff; margin-right: 4px; vertical-align: middle;
+    }
+    .scanline {
+      position: absolute; left: 0; right: 0; height: 34px; top: -40px; pointer-events: none;
+      background: linear-gradient(180deg, transparent, rgba(179, 146, 255, 0.45), transparent);
+    }
+    .scanline.run { animation: sweep 0.75s ease-out; }
+    @keyframes sweep { from { top: -30px; opacity: 1; } to { top: 340px; opacity: 0.1; } }
+
+    .console-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .sim-steps { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+    .sim-btn {
+      text-align: left; padding: 8px 10px; border-radius: 10px; cursor: pointer;
+      background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border); color: var(--fg);
+      font-size: 11.5px; transition: 0.16s;
+    }
+    .sim-btn:hover { background: rgba(255, 255, 255, 0.09); border-color: rgba(255, 255, 255, 0.22); }
+    .sim-btn.active { border-color: var(--accent-b); background: rgba(124, 98, 255, 0.16); }
+    .sim-btn span { display: block; font-size: 10.5px; color: var(--fg-muted); margin-top: 2px; font-family: var(--font-mono); }
+
+    .sim-log {
+      flex: 1; background: #07070c; border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.55;
+      color: #cfcce8; overflow: auto; min-height: 178px;
+    }
+    .log-k { color: #a792ff; }
+    .log-ok { color: var(--green); }
+    .log-warn { color: var(--amber); }
+    .log-dim { color: var(--fg-dim); }
+    .status-strip {
+      display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      font-size: 11px; color: var(--fg-muted); padding: 7px 10px; border-radius: 9px;
+      background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border); font-family: var(--font-mono);
+    }
+
+    /* Sections */
+    section { padding: 64px 0; border-top: 1px solid var(--border); }
+    .sec-head { max-width: 680px; margin-bottom: 34px; }
+    .sec-label { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.09em; color: var(--accent-b); margin-bottom: 8px; }
+    h2 { font-size: clamp(24px, 3vw, 34px); letter-spacing: -0.025em; line-height: 1.18; margin-bottom: 10px; }
+    .sec-desc { color: var(--fg-muted); font-size: 15.5px; }
+
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+    .card {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 22px; transition: border-color 0.2s;
+    }
+    .card:hover { border-color: var(--border-strong); }
+    .card h3 { font-size: 16.5px; margin-bottom: 8px; letter-spacing: -0.01em; }
+    .card p { font-size: 14px; color: var(--fg-muted); }
+    .badge {
+      display: inline-block; font-family: var(--font-mono); font-size: 11px; padding: 3px 8px;
+      border-radius: 6px; margin-bottom: 12px;
+      background: rgba(124, 98, 255, 0.14); color: #d6ccff; border: 1px solid rgba(154, 130, 255, 0.26);
+    }
+
+    /* Clipboard Pipeline */
+    .pipeline { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 22px; }
+    .pipe-step {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: 14px; padding: 18px;
+      position: relative;
+    }
+    .pipe-num {
+      font-family: var(--font-mono); font-size: 11px; color: var(--accent-b);
+      margin-bottom: 8px; font-weight: 600;
+    }
+    .pipe-step h4 { font-size: 14.5px; margin-bottom: 6px; }
+    .pipe-step p { font-size: 13px; color: var(--fg-muted); }
+    .callout {
+      padding: 16px 18px; border-radius: 14px;
+      background: rgba(124, 98, 255, 0.08); border: 1px solid rgba(154, 130, 255, 0.24);
+      font-size: 13.5px; color: #d9d6ee;
+    }
+
+    /* Code tabs */
+    .tabs { display: inline-flex; gap: 6px; padding: 4px; border-radius: 10px; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border); margin-bottom: 14px; }
+    .tab-btn {
+      border: 0; background: transparent; color: var(--fg-muted); font-size: 13px; font-weight: 500;
+      padding: 6px 14px; border-radius: 7px; cursor: pointer;
+    }
+    .tab-btn.active { background: rgba(255, 255, 255, 0.12); color: var(--fg); }
+    pre.code-block {
+      background: #0c0c14; border: 1px solid var(--border-strong); border-radius: 14px;
+      padding: 18px; overflow-x: auto; font-size: 12.5px; line-height: 1.6; color: #e2dff7;
+    }
+    .tools-table { width: 100%; border-collapse: collapse; margin-top: 22px; font-size: 13.5px; }
+    .tools-table th, .tools-table td {
+      text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); vertical-align: top;
+    }
+    .tools-table th { color: var(--fg-muted); font-weight: 600; width: 170px; }
+    .tools-table code { font-size: 12px; color: #d2c6ff; background: rgba(124, 98, 255, 0.12); padding: 2px 6px; border-radius: 5px; }
+
+    /* Changelog */
+    .release-list { display: flex; flex-direction: column; gap: 16px; }
+    .release {
+      background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px;
+    }
+    .release-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+    .release-ver { font-family: var(--font-mono); font-size: 15px; font-weight: 650; color: #e4dcff; }
+    .release-date { font-family: var(--font-mono); font-size: 12px; color: var(--fg-muted); }
+    .release ul { padding-left: 18px; color: var(--fg-muted); font-size: 14px; display: flex; flex-direction: column; gap: 6px; }
+    .release strong { color: var(--fg); }
+
+    footer {
+      border-top: 1px solid var(--border); padding: 36px 0 48px;
+      color: var(--fg-muted); font-size: 13.5px;
+    }
+    .footer-inner { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+    .footer-links { display: flex; gap: 18px; flex-wrap: wrap; }
+    .footer-links a:hover { color: var(--fg); }
+
+    @media (max-width: 920px) {
+      .hero-grid, .grid-3, .grid-2, .pipeline { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+    }
+    @media (max-width: 600px) {
+      .demo-body { grid-template-columns: 1fr; }
+      .phone-wrap { margin-bottom: 6px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="#top">
+        <img src="./icon.png" alt="MirrorUse icon" />
+        <span>iphone-mirror-use</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features" data-i18n="nav_features">Architecture</a>
+        <a href="#clipboard" data-i18n="nav_clipboard">Clipboard</a>
+        <a href="#tools" data-i18n="nav_tools">MCP &amp; CLI</a>
+        <a href="#security" data-i18n="nav_security">Safety</a>
+        <a href="#changelog" data-i18n="nav_changelog">Changelog</a>
+      </nav>
+      <div class="nav-actions">
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button id="btn-en" class="active" onclick="setLang('en')">EN</button>
+          <button id="btn-zh" onclick="setLang('zh')">中文</button>
+        </div>
+        <a class="btn" href="https://github.com/LeiZiKang/iphone-mirror-use" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero" style="border-top: 0;">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">
+            <span class="dot"></span>
+            <span data-i18n="hero_eyebrow">macOS 14+ · Native Swift · 19 MCP Tools · MIT Open Source</span>
+          </div>
+          <h1 class="grad-text" data-i18n="hero_title">Background iPhone Mirroring for AI Agents.</h1>
+          <p class="hero-sub" data-i18n="hero_sub">
+            Operate iPhone apps via macOS iPhone Mirroring — plus Mac and iOS-on-Mac apps — without hijacking your mouse cursor, stealing keyboard focus, or letting agents clobber your Mac clipboard.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="https://github.com/LeiZiKang/iphone-mirror-use" target="_blank" rel="noopener" data-i18n="cta_github">Get on GitHub</a>
+            <a class="btn" href="#clipboard" data-i18n="cta_clipboard">Managed Clipboard</a>
+            <a class="btn" href="#changelog" data-i18n="cta_changelog">Changelog</a>
+          </div>
+          <div class="install-box">
+            <code id="install-cmd">git clone https://github.com/LeiZiKang/iphone-mirror-use.git &amp;&amp; cd iphone-mirror-use &amp;&amp; ./scripts/build-app.sh</code>
+            <button class="copy-btn" onclick="copyInstall()" id="copy-install-btn" data-i18n="copy_btn">Copy</button>
+          </div>
+          <div class="stats-row">
+            <span><strong>~350 ms</strong> <span data-i18n="stat_ocr">Apple Vision OCR</span></span>
+            <span><strong>0</strong> <span data-i18n="stat_focus">focus / cursor steals</span></span>
+            <span><strong>19</strong> <span data-i18n="stat_tools">MCP tools + CLI</span></span>
+            <span><strong>63/63</strong> <span data-i18n="stat_tests">unit tests passing</span></span>
+          </div>
+        </div>
+
+        <div class="demo-stage" aria-label="Interactive MirrorUse simulator">
+          <div class="demo-topbar">
+            <div class="theme-pills">
+              <button class="theme-pill active" onclick="setGlow('violet', this)"><span class="swatch" style="background:#8b6eff"></span>Violet</button>
+              <button class="theme-pill" onclick="setGlow('sapphire', this)"><span class="swatch" style="background:#3b82f6"></span>Sapphire</button>
+              <button class="theme-pill" onclick="setGlow('frost', this)"><span class="swatch" style="background:#e2e8f0"></span>Frost</button>
+              <button class="theme-pill" onclick="setGlow('mint', this)"><span class="swatch" style="background:#34d399"></span>Mint</button>
+            </div>
+            <button class="stop-btn" id="sim-stop" onclick="togglePause()">■ Stop</button>
+          </div>
+
+          <div class="demo-body">
+            <div class="phone-wrap">
+              <div class="hud-capsule" id="hud-capsule">iPhone Mirroring · Ready</div>
+              <div class="phone-frame" id="phone-frame">
+                <div class="scanline" id="scanline"></div>
+                <div class="notch"></div>
+                <div class="phone-msg"><span class="ref-tag" id="ref1" style="display:none">@1</span>Hi! Ready for the release notes?</div>
+                <div class="phone-msg me"><span class="ref-tag" id="ref2" style="display:none">@2</span>Checking the build now.</div>
+                <div class="phone-input" id="phone-input"><span class="ref-tag" id="ref3" style="display:none">@3</span><span id="phone-input-text">Message…</span></div>
+              </div>
+            </div>
+
+            <div class="console-col">
+              <div class="sim-steps">
+                <button class="sim-btn active" onclick="runSim('snapshot', this)">
+                  <strong data-i18n="sim_1_title">1. Snapshot</strong>
+                  <span>mirror_snapshot</span>
+                </button>
+                <button class="sim-btn" onclick="runSim('fill', this)">
+                  <strong data-i18n="sim_2_title">2. Auto Fill</strong>
+                  <span>mirror_fill (auto)</span>
+                </button>
+                <button class="sim-btn" onclick="runSim('clipboard', this)">
+                  <strong data-i18n="sim_3_title">3. Private Slot</strong>
+                  <span>mirror_clipboard</span>
+                </button>
+                <button class="sim-btn" onclick="runSim('conflict', this)">
+                  <strong data-i18n="sim_4_title">4. Conflict Guard</strong>
+                  <span>Undo + retry</span>
+                </button>
+              </div>
+              <div class="sim-log" id="sim-log"></div>
+              <div class="status-strip">
+                <span id="strip-focus">focusStolen=false</span>
+                <span id="strip-cursor">cursorMoved=false</span>
+                <span id="strip-pb">Mac Clipboard: intact</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-label" data-i18n="feat_label">How It Works</div>
+          <h2 data-i18n="feat_title">Built natively for macOS so you keep working uninterrupted</h2>
+          <p class="sec-desc" data-i18n="feat_desc">Every action runs inside the signed MirrorUse.app daemon using native Apple frameworks — ScreenCaptureKit, Vision OCR, Accessibility, and targeted CGEvent delivery.</p>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <div class="badge">ScreenCaptureKit + Vision</div>
+            <h3 data-i18n="f1_t">Text-First @ref Snapshots</h3>
+            <p data-i18n="f1_d">Reads the window on Apple Silicon Neural Engine (~350 ms warm) and returns a compact @1..@N layout grouped into top_bar, content, and bottom_bar — plus Accessibility controls on Mac apps.</p>
+          </div>
+          <div class="card">
+            <div class="badge">postToPid + AXPress</div>
+            <h3 data-i18n="f2_t">Zero Cursor or Focus Hijacking</h3>
+            <p data-i18n="f2_d">Taps, swipes, and keystrokes route directly to the target window in the background. Keep typing in your IDE while agents operate iPhone Mirroring or Xcode windows in parallel.</p>
+          </div>
+          <div class="card">
+            <div class="badge">LaneGate Parallelism</div>
+            <h3 data-i18n="f3_t">Multi-Agent &amp; Multi-Window</h3>
+            <p data-i18n="f3_d">Requests queue per window while distinct apps and windows execute concurrently. Register any Mac or iOS-on-Mac app dynamically via apps.json and capture reusable playbooks in Experience Packs.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="clipboard">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-label" data-i18n="clip_label">New · Managed Staging Clipboard</div>
+          <h2 data-i18n="clip_title">No more shell pbcopy collisions across AI agents</h2>
+          <p class="sec-desc" data-i18n="clip_desc">Long Chinese sentences (&gt;16 UTF-16), mixed Chinese+English text, and multiline messages break raw iPhone Mirroring key events. MirrorUse replaces brittle agent pbcopy workarounds with private slots and a guarded atomic paste lease.</p>
+        </div>
+
+        <div class="pipeline">
+          <div class="pipe-step">
+            <div class="pipe-num">01 · STAGE</div>
+            <h4 data-i18n="p1_t">Private In-Memory Slots</h4>
+            <p data-i18n="p1_d">Agents write to named slots via mirror_clipboard (set/get/list/clear). Staging never touches NSPasteboard.general.</p>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-num">02 · LOCK &amp; SNAPSHOT</div>
+            <h4 data-i18n="p2_t">Global Pasteboard Lock</h4>
+            <p data-i18n="p2_d">All MirrorUse agents serialize on a global pasteboard lane. Your full Mac clipboard (text, images, RTF) is snapshotted first.</p>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-num">03 · PASTE &amp; WATCH</div>
+            <h4 data-i18n="p3_t">Conflict Check + Undo</h4>
+            <p data-i18n="p3_d">Writes with TransientType markers, triggers locale-independent Cmd+V via AXMenuBar, and polls changeCount — auto-undoing &amp; retrying up to 3× if another app overwrites it.</p>
+          </div>
+          <div class="pipe-step">
+            <div class="pipe-num">04 · RESTORE</div>
+            <h4 data-i18n="p4_t">Clean User Restoration</h4>
+            <p data-i18n="p4_d">Restores your original clipboard once settled (never overwriting if you copied something newer), then verifies prefix or scrolled suffix via OCR.</p>
+          </div>
+        </div>
+
+        <div class="callout" data-i18n="clip_note">
+          <strong>Honest macOS constraint:</strong> Apple's SIP-protected iPhone Mirroring app reads only <code>NSPasteboard.general</code> on Edit &gt; Paste. Short single-run text stays 100% off the clipboard (zero-clipboard key events); longer, mixed, or multiline text automatically uses this brief guarded lease so external pollution is detected and never silently pasted.
+        </div>
+      </div>
+    </section>
+
+    <section id="tools">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-label" data-i18n="tools_label">19 MCP Tools + CLI</div>
+          <h2 data-i18n="tools_title">Drop-in stdio MCP for Antigravity, Claude Code, and Cursor</h2>
+          <p class="sec-desc" data-i18n="tools_desc">One compact binary runs both the CLI and an auto-reloading stdio MCP server that talks to MirrorUse.app over a user-only Unix socket.</p>
+        </div>
+
+        <div class="tabs">
+          <button class="tab-btn active" onclick="showTab('mcp', this)">MCP Config</button>
+          <button class="tab-btn" onclick="showTab('cli', this)">CLI Examples</button>
+          <button class="tab-btn" onclick="showTab('clip', this)">Managed Clipboard</button>
+        </div>
+
+        <pre class="code-block" id="code-view"></pre>
+
+        <table class="tools-table">
+          <tbody>
+            <tr>
+              <th data-i18n="t_cat_reg">App Registry</th>
+              <td><code>mirror_apps</code> — list, discover, add, or remove allowed Mac / iOS-on-Mac targets in <code>apps.json</code></td>
+            </tr>
+            <tr>
+              <th data-i18n="t_cat_obs">Observe</th>
+              <td><code>mirror_status</code> <code>mirror_snapshot</code> <code>mirror_screenshot</code> <code>mirror_ocr</code></td>
+            </tr>
+            <tr>
+              <th data-i18n="t_cat_act">Act (Background)</th>
+              <td><code>mirror_click</code> <code>mirror_fill</code> <code>mirror_type</code> <code>mirror_clipboard</code> <code>mirror_key</code> <code>mirror_menu</code> <code>mirror_swipe</code> <code>mirror_scroll</code></td>
+            </tr>
+            <tr>
+              <th data-i18n="t_cat_flow">Flow &amp; Packs</th>
+              <td><code>mirror_wait</code> <code>mirror_batch</code> <code>mirror_pack_list</code> <code>mirror_pack_get</code> <code>mirror_pack_run</code> <code>mirror_pack_save</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="security">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-label" data-i18n="sec_label">Safety &amp; Oversight</div>
+          <h2 data-i18n="sec_title">Every action is visible, recorded, and stoppable</h2>
+          <p class="sec-desc" data-i18n="sec_desc">Built around one practical goal: make well-behaved agents clearly visible while acting, stoppable in one click, and auditable afterward — while stating known limits transparently.</p>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3 data-i18n="s1_t">Unhideable Metal Glow &amp; Floating Stop</h3>
+            <p data-i18n="s1_d">Active windows display a GPU glow hugging the real window corners plus a floating Stop button on every screen. Pausing blocks reads, status, discovery, and clipboard calls until you resume with Touch ID or password.</p>
+          </div>
+          <div class="card">
+            <h3 data-i18n="s2_t">Hash-Chained Audit Log &amp; Protected Apps</h3>
+            <p data-i18n="s2_d">Every request records kernel-resolved caller identity (agent, model, effort, session) in a Keychain-signed chain, with an optional root-owned SMAppService helper (--system). System Settings, Keychain, password managers, terminals, and MirrorUse itself are refused.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="changelog">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-label" data-i18n="cl_label">Changelog</div>
+          <h2 data-i18n="cl_title">Recent releases and verified milestones</h2>
+          <p class="sec-desc" data-i18n="cl_desc">Tracked in Keep a Changelog format inside the repository.</p>
+        </div>
+        <div class="release-list">
+          <article class="release">
+            <div class="release-head">
+              <span class="release-ver">Unreleased · 603f1ab</span>
+              <span class="release-date">2026-12-10</span>
+            </div>
+            <ul>
+              <li data-i18n="cl_u1"><strong>Managed Staging Clipboard &amp; Guarded Atomic Paste:</strong> Added <code>mirror_clipboard</code> (MCP tool #19) and <code>mirror-use clipboard</code> CLI with private memory slots, global pasteboard lock, multi-type snapshot/restore, transient clipboard-manager markers, locale-independent shortcut Paste/Undo, and <code>changeCount</code> conflict detection with Undo + retry.</li>
+              <li data-i18n="cl_u2"><strong>Smart iPhone Mirroring Routing:</strong> <code>fill</code> / <code>type</code> / <code>batch</code> now accept <code>inputMode</code> (<code>auto</code> | <code>keys</code> | <code>paste</code>); <code>auto</code> keeps short text zero-clipboard and routes long, mixed, or multiline iPhone text through guarded paste.</li>
+              <li data-i18n="cl_u3"><strong>OCR &amp; Security Parity:</strong> Added scrolled-tail OCR visibility matching, paused-state blocking and password redaction for <code>clipboard</code>, plus 10 new unit tests (63/63 passing).</li>
+            </ul>
+          </article>
+
+          <article class="release">
+            <div class="release-head">
+              <span class="release-ver">v0.2.0 · f234452</span>
+              <span class="release-date">2026-12-01 – 2026-12-02</span>
+            </div>
+            <ul>
+              <li data-i18n="cl_2_1"><strong>Security &amp; Audit Architecture:</strong> Daemon-only execution, unhideable Metal window glow, floating Stop button, Touch ID resume, Keychain-signed hash-chained audit logs, daily checkpoints, unified-log wipe check, protected apps guard, and optional root-owned admin helper (<code>--system</code>).</li>
+              <li data-i18n="cl_2_2"><strong>Multi-Agent &amp; Multi-Window Mac Apps:</strong> Per-window <code>LaneGate</code> concurrency, <code>--window</code> selector, Accessibility snapshots with code editor line numbers, <code>mirror_menu</code>, modal dialog detection, and <code>--foreground</code> brief activation.</li>
+              <li data-i18n="cl_2_3"><strong>Extensible App Registry &amp; Crash-Safe Typing:</strong> Dynamic <code>apps.json</code> allowlist, pure-background <code>AXScroll</code> / <code>AXPress</code>, and Accessibility <code>AXValue</code> typing for iOS-on-Mac apps.</li>
+            </ul>
+          </article>
+
+          <article class="release">
+            <div class="release-head">
+              <span class="release-ver">v0.1.0 · 083771f</span>
+              <span class="release-date">2026-12-01</span>
+            </div>
+            <ul>
+              <li data-i18n="cl_1_1"><strong>Initial Engine:</strong> Native <code>ScreenCaptureKit</code> capture, Apple Vision OCR <code>@1..@N</code> snapshots, background <code>postToPid</code> clicks/swipes/typing, <code>AXMenuBar</code> iPhone shortcuts, activity-aware scrolling, Experience Packs, CLI, and stdio MCP server.</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div data-i18n="footer_copy">Built by Levi · MIT License · Native Swift for macOS 14+</div>
+      <div class="footer-links">
+        <a href="https://github.com/LeiZiKang/iphone-mirror-use" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/LeiZiKang/iphone-mirror-use/blob/main/CHANGELOG.md" target="_blank" rel="noopener">CHANGELOG.md</a>
+        <a href="https://github.com/LeiZiKang/iphone-mirror-use/blob/main/README.md" target="_blank" rel="noopener">README (EN)</a>
+        <a href="https://github.com/LeiZiKang/iphone-mirror-use/blob/main/README.zh-CN.md" target="_blank" rel="noopener">README (中文)</a>
+        <a href="https://github.com/LeiZiKang/iphone-mirror-use/blob/main/skills/iphone-mirror-use/SKILL.md" target="_blank" rel="noopener">SKILL.md</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    const i18n = {
+      en: {
+        nav_features: "Architecture", nav_clipboard: "Clipboard", nav_tools: "MCP & CLI", nav_security: "Safety", nav_changelog: "Changelog",
+        hero_eyebrow: "macOS 14+ · Native Swift · 19 MCP Tools · MIT Open Source",
+        hero_title: "Background iPhone Mirroring for AI Agents.",
+        hero_sub: "Operate iPhone apps via macOS iPhone Mirroring — plus Mac and iOS-on-Mac apps — without hijacking your mouse cursor, stealing keyboard focus, or letting agents clobber your Mac clipboard.",
+        cta_github: "Get on GitHub", cta_clipboard: "Managed Clipboard", cta_changelog: "Changelog", copy_btn: "Copy", copied: "Copied",
+        stat_ocr: "Apple Vision OCR", stat_focus: "focus / cursor steals", stat_tools: "MCP tools + CLI", stat_tests: "unit tests passing",
+        sim_1_title: "1. Snapshot", sim_2_title: "2. Auto Fill", sim_3_title: "3. Private Slot", sim_4_title: "4. Conflict Guard",
+        feat_label: "How It Works", feat_title: "Built natively for macOS so you keep working uninterrupted",
+        feat_desc: "Every action runs inside the signed MirrorUse.app daemon using native Apple frameworks — ScreenCaptureKit, Vision OCR, Accessibility, and targeted CGEvent delivery.",
+        f1_t: "Text-First @ref Snapshots", f1_d: "Reads the window on Apple Silicon Neural Engine (~350 ms warm) and returns a compact @1..@N layout grouped into top_bar, content, and bottom_bar — plus Accessibility controls on Mac apps.",
+        f2_t: "Zero Cursor or Focus Hijacking", f2_d: "Taps, swipes, and keystrokes route directly to the target window in the background. Keep typing in your IDE while agents operate iPhone Mirroring or Xcode windows in parallel.",
+        f3_t: "Multi-Agent & Multi-Window", f3_d: "Requests queue per window while distinct apps and windows execute concurrently. Register any Mac or iOS-on-Mac app dynamically via apps.json and capture reusable playbooks in Experience Packs.",
+        clip_label: "New · Managed Staging Clipboard", clip_title: "No more shell pbcopy collisions across AI agents",
+        clip_desc: "Long Chinese sentences (>16 UTF-16), mixed Chinese+English text, and multiline messages break raw iPhone Mirroring key events. MirrorUse replaces brittle agent pbcopy workarounds with private slots and a guarded atomic paste lease.",
+        p1_t: "Private In-Memory Slots", p1_d: "Agents write to named slots via mirror_clipboard (set/get/list/clear). Staging never touches NSPasteboard.general.",
+        p2_t: "Global Pasteboard Lock", p2_d: "All MirrorUse agents serialize on a global pasteboard lane. Your full Mac clipboard (text, images, RTF) is snapshotted first.",
+        p3_t: "Conflict Check + Undo", p3_d: "Writes with TransientType markers, triggers locale-independent Cmd+V via AXMenuBar, and polls changeCount — auto-undoing & retrying up to 3x if another app overwrites it.",
+        p4_t: "Clean User Restoration", p4_d: "Restores your original clipboard once settled (never overwriting if you copied something newer), then verifies prefix or scrolled suffix via OCR.",
+        clip_note: "<strong>Honest macOS constraint:</strong> Apple's SIP-protected iPhone Mirroring app reads only <code>NSPasteboard.general</code> on Edit &gt; Paste. Short single-run text stays 100% off the clipboard (zero-clipboard key events); longer, mixed, or multiline text automatically uses this brief guarded lease so external pollution is detected and never silently pasted.",
+        tools_label: "19 MCP Tools + CLI", tools_title: "Drop-in stdio MCP for Antigravity, Claude Code, and Cursor",
+        tools_desc: "One compact binary runs both the CLI and an auto-reloading stdio MCP server that talks to MirrorUse.app over a user-only Unix socket.",
+        t_cat_reg: "App Registry", t_cat_obs: "Observe", t_cat_act: "Act (Background)", t_cat_flow: "Flow & Packs",
+        sec_label: "Safety & Oversight", sec_title: "Every action is visible, recorded, and stoppable",
+        sec_desc: "Built around one practical goal: make well-behaved agents clearly visible while acting, stoppable in one click, and auditable afterward — while stating known limits transparently.",
+        s1_t: "Unhideable Metal Glow & Floating Stop", s1_d: "Active windows display a GPU glow hugging the real window corners plus a floating Stop button on every screen. Pausing blocks reads, status, discovery, and clipboard calls until you resume with Touch ID or password.",
+        s2_t: "Hash-Chained Audit Log & Protected Apps", s2_d: "Every request records kernel-resolved caller identity (agent, model, effort, session) in a Keychain-signed chain, with an optional root-owned SMAppService helper (--system). System Settings, Keychain, password managers, terminals, and MirrorUse itself are refused.",
+        cl_label: "Changelog", cl_title: "Recent releases and verified milestones", cl_desc: "Tracked in Keep a Changelog format inside the repository.",
+        cl_u1: "<strong>Managed Staging Clipboard &amp; Guarded Atomic Paste:</strong> Added <code>mirror_clipboard</code> (MCP tool #19) and <code>mirror-use clipboard</code> CLI with private memory slots, global pasteboard lock, multi-type snapshot/restore, transient clipboard-manager markers, locale-independent shortcut Paste/Undo, and <code>changeCount</code> conflict detection with Undo + retry.",
+        cl_u2: "<strong>Smart iPhone Mirroring Routing:</strong> <code>fill</code> / <code>type</code> / <code>batch</code> now accept <code>inputMode</code> (<code>auto</code> | <code>keys</code> | <code>paste</code>); <code>auto</code> keeps short text zero-clipboard and routes long, mixed, or multiline iPhone text through guarded paste.",
+        cl_u3: "<strong>OCR &amp; Security Parity:</strong> Added scrolled-tail OCR visibility matching, paused-state blocking and password redaction for <code>clipboard</code>, plus 10 new unit tests (63/63 passing).",
+        cl_2_1: "<strong>Security &amp; Audit Architecture:</strong> Daemon-only execution, unhideable Metal window glow, floating Stop button, Touch ID resume, Keychain-signed hash-chained audit logs, daily checkpoints, unified-log wipe check, protected apps guard, and optional root-owned admin helper (<code>--system</code>).",
+        cl_2_2: "<strong>Multi-Agent &amp; Multi-Window Mac Apps:</strong> Per-window <code>LaneGate</code> concurrency, <code>--window</code> selector, Accessibility snapshots with code editor line numbers, <code>mirror_menu</code>, modal dialog detection, and <code>--foreground</code> brief activation.",
+        cl_2_3: "<strong>Extensible App Registry &amp; Crash-Safe Typing:</strong> Dynamic <code>apps.json</code> allowlist, pure-background <code>AXScroll</code> / <code>AXPress</code>, and Accessibility <code>AXValue</code> typing for iOS-on-Mac apps.",
+        cl_1_1: "<strong>Initial Engine:</strong> Native <code>ScreenCaptureKit</code> capture, Apple Vision OCR <code>@1..@N</code> snapshots, background <code>postToPid</code> clicks/swipes/typing, <code>AXMenuBar</code> iPhone shortcuts, activity-aware scrolling, Experience Packs, CLI, and stdio MCP server.",
+        footer_copy: "Built by Levi · MIT License · Native Swift for macOS 14+"
+      },
+      zh: {
+        nav_features: "核心原理", nav_clipboard: "专属剪贴板", nav_tools: "MCP 与 CLI", nav_security: "安全护栏", nav_changelog: "更新日志",
+        hero_eyebrow: "macOS 14+ · 原生 Swift · 19 个 MCP 工具 · MIT 开源",
+        hero_title: "让 AI Agent 在后台安静操作你的 iPhone 镜像。",
+        hero_sub: "通过 macOS iPhone Mirroring 后台自动化 iPhone App（并支持 Mac 及 Mac 上运行的 iOS App）：不抢鼠标、不抢键盘焦点、文本优先 Vision 读屏，并内置防污染的专属剪贴板原子粘贴。",
+        cta_github: "前往 GitHub", cta_clipboard: "了解专属剪贴板", cta_changelog: "查看更新日志", copy_btn: "复制", copied: "已复制",
+        stat_ocr: "Apple Vision 读屏", stat_focus: "零抢焦点 / 零动鼠标", stat_tools: "MCP 工具 + CLI", stat_tests: "单元测试全部通过",
+        sim_1_title: "1. 文本读屏", sim_2_title: "2. 智能填入", sim_3_title: "3. 私有剪贴板", sim_4_title: "4. 冲突防污染",
+        feat_label: "核心架构", feat_title: "纯原生 macOS 实现，你继续写代码，Agent 在后台干活",
+        feat_desc: "所有操作都在已签名的 MirrorUse.app 守护进程内执行，直接调用 ScreenCaptureKit、Apple Vision、Accessibility 与定向 CGEvent。",
+        f1_t: "文本优先 @ref 读屏", f1_d: "在 Apple Silicon 神经网络引擎上运行原生 Vision OCR（热态约 350 ms），直接返回按 top_bar / content / bottom_bar 分区的 @1..@N 精简布局，Mac App 额外合并辅助功能控件。",
+        f2_t: "零抢焦点、零动鼠标", f2_d: "点击、滑动、输入全部后台定向发往目标窗口。你在 IDE 里继续打字的同时，Agent 可以在后台操作 iPhone Mirroring 或其他窗口。",
+        f3_t: "多 Agent 与多窗口并行", f3_d: "LaneGate 按窗口排队、跨 App 并行。通过 apps.json 动态注册任意 Mac / iOS-on-Mac App，并用经验包沉淀可复用操作配方。",
+        clip_label: "新特性 · 托管专属剪贴板", clip_title: "彻底告别多 Agent 并发 pbcopy 撞车",
+        clip_desc: "长中文（超过 16 个 UTF-16）、中英混排或多行文本在 iPhone Mirroring 上直接发按键容易丢字或进拼音条。MirrorUse 用私有内存槽位 + 受保护原子粘贴替代 Agent 自行 pbcopy。",
+        p1_t: "私有内存槽位", p1_d: "Agent 通过 mirror_clipboard（set/get/list/clear）把内容暂存在 MirrorUse 私有槽位里，暂存期间完全不碰 Mac 系统剪贴板。",
+        p2_t: "全局剪贴板锁", p2_d: "所有走 MirrorUse 的 Agent 在全局 pasteboard 通道串行粘贴；借道前先完整快照你原本的剪贴板（保留文本、图片、富文本）。",
+        p3_t: "防污染检测与撤销重试", p3_d: "写入时附带 TransientType 标记防污染历史工具，按快捷键跨语言触发 AXMenuBar 粘贴，轮询 changeCount——发现外部抢写立即 Undo 并最多重试 3 次。",
+        p4_t: "无损还原用户剪贴板", p4_d: "粘贴完成后立刻还原你的原剪贴板（若期间你自己复制了新内容绝不覆盖），再用 OCR 同时核对前缀与滚动尾部是否上屏。",
+        clip_note: "<strong>如实说明 macOS 边界：</strong>苹果受 SIP 保护的 iPhone Mirroring 只认 <code>NSPasteboard.general</code>。短文本仍保持 100% 零剪贴板按键直输；长文本/混排/多行自动走这段极短的受保护借道事务，外部污染可被检测到并自动撤销重试，绝不静默贴错。",
+        tools_label: "19 个 MCP 工具 + CLI", tools_title: "一行配置接入 Antigravity、Claude Code 与 Cursor",
+        tools_desc: "单个原生二进制同时提供 CLI 与支持自动热重载的 stdio MCP 服务，通过用户独占 Unix Socket 与 MirrorUse.app 通信。",
+        t_cat_reg: "应用注册表", t_cat_obs: "观察读屏", t_cat_act: "后台操作", t_cat_flow: "编排与经验包",
+        sec_label: "安全与可见性", sec_title: "每一步看得见、查得到、一键停得住",
+        sec_desc: "目标明确：让守规矩的 Agent 在操作时始终清晰可见、一键急停、事后可审计，同时把已知边界透明写进文档。",
+        s1_t: "不可关闭的 Metal 光效与全局急停", s1_d: "操作中的窗口边缘始终环绕贴合圆角的 GPU 光效，并在所有屏幕显示置顶红色 Stop 按钮。暂停后拒绝读屏、状态、发现和剪贴板调用，只有你本人用 Touch ID 或密码才能恢复。",
+        s2_t: "防篡改审计链与受保护 App 拒绝", s2_d: "每次请求由内核识别调用方（Agent、模型、effort、会话），写入钥匙串签名哈希链，并支持可选 root 守护助手（--system）。系统设置、钥匙串、密码管理器、终端和 MirrorUse 自身默认拒绝操作。",
+        cl_label: "更新日志", cl_title: "近期发布与已验证里程碑", cl_desc: "遵循 Keep a Changelog 格式，与仓库内 CHANGELOG.md 同步维护。",
+        cl_u1: "<strong>专属暂存剪贴板与受保护原子粘贴：</strong>新增 <code>mirror_clipboard</code>（第 19 个 MCP 工具）与 <code>mirror-use clipboard</code> CLI，支持私有内存槽位、全局剪贴板锁、多格式快照还原、TransientType 标记、跨语言快捷键粘贴/撤销及 <code>changeCount</code> 外部抢写检测与自动撤销重试。",
+        cl_u2: "<strong>iPhone Mirroring 智能分流：</strong><code>fill</code> / <code>type</code> / <code>batch</code> 支持 <code>inputMode</code>（<code>auto</code> | <code>keys</code> | <code>paste</code>）；<code>auto</code> 下短文本继续 0 剪贴板直输，长中文/混排/多行自动切托管粘贴。",
+        cl_u3: "<strong>OCR 与安全一致：</strong>补齐长文本单行滚动尾部 OCR 校验，将 <code>clipboard</code> 纳入暂停拒绝与密码框脱敏，新增 10 项单测（63/63 通过）。",
+        cl_2_1: "<strong>安全与审计体系：</strong>改为纯 App 守护进程执行、不可关闭 Metal 光效、全屏置顶 Stop、Touch ID 恢复、钥匙串签名哈希链审计日志、按天检查点、统一日志擦除检测、受保护 App 名单与可选 root 管理员日志助手（<code>--system</code>）。",
+        cl_2_2: "<strong>多 Agent 并行与多窗口 Mac App：</strong>按窗口 <code>LaneGate</code> 并发排队、<code>--window</code> 目标选择、带代码行号的辅助功能读屏、<code>mirror_menu</code>、模态弹窗拦截与 <code>--foreground</code> 短暂前台模式。",
+        cl_2_3: "<strong>可扩展应用注册表与防闪退输入：</strong>支持动态 <code>apps.json</code> 白名单、纯后台 <code>AXScroll</code> / <code>AXPress</code> 及 Mac 上 iOS App 的 Accessibility <code>AXValue</code> 输入。",
+        cl_1_1: "<strong>初始引擎发布：</strong>原生 <code>ScreenCaptureKit</code> 后台截屏、Apple Vision OCR <code>@1..@N</code> 读屏、<code>postToPid</code> 后台点击/滑动/打字、<code>AXMenuBar</code> 快捷键、活动间隙感知滚动、经验包、CLI 与 stdio MCP 服务。",
+        footer_copy: "由 Levi 构建 · MIT 开源协议 · macOS 14+ 原生 Swift"
+      }
+    };
+
+    const codeSnippets = {
+      mcp: `{
+  "mcpServers": {
+    "iphone-mirror-use": {
+      "command": "~/.local/bin/mirror-use",
+      "args": ["mcp"]
+    }
+  }
+}`,
+      cli: `# Text-first @ref snapshot (~350 ms warm)
+mirror-use snapshot
+
+# Tap + clear + auto-routed input + settle + fresh snapshot
+mirror-use fill --target @3 --text "你好，新版本 v0.2.0 已准备好发布！" --enter --settle --observe snapshot
+
+# Multi-window Mac app (e.g. Xcode)
+mirror-use --app xcode --window MyApp menu "Product > Build"`,
+      clip: `# Stage into MirrorUse's private slot (does NOT touch macOS clipboard)
+mirror-use clipboard set "Line 1: Release checklist\\nLine 2: 全部 63 项测试通过" --slot release
+
+# Guarded atomic paste: lock -> snapshot -> Cmd+V -> changeCount check -> restore
+mirror-use clipboard paste --slot release --target @3 --settle --observe snapshot`
+    };
+
+    const glowThemes = {
+      violet:   { a: "#6b52ff", b: "#b392ff", g: "rgba(124, 98, 255, 0.45)" },
+      sapphire: { a: "#1d74ff", b: "#66bdff", g: "rgba(59, 130, 246, 0.45)" },
+      frost:    { a: "#cbd5e1", b: "#ffffff", g: "rgba(226, 232, 240, 0.35)" },
+      mint:     { a: "#10b981", b: "#6ee7b7", g: "rgba(52, 211, 153, 0.40)" }
+    };
+
+    let currentLang = "en";
+    let paused = false;
+
+    function setLang(lang) {
+      currentLang = lang;
+      document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+      document.getElementById("btn-en").classList.toggle("active", lang === "en");
+      document.getElementById("btn-zh").classList.toggle("active", lang === "zh");
+      document.querySelectorAll("[data-i18n]").forEach(el => {
+        const key = el.getAttribute("data-i18n");
+        if (i18n[lang][key]) el.innerHTML = i18n[lang][key];
+      });
+    }
+
+    function setGlow(name, btn) {
+      const t = glowThemes[name];
+      document.documentElement.style.setProperty("--accent-a", t.a);
+      document.documentElement.style.setProperty("--accent-b", t.b);
+      document.documentElement.style.setProperty("--accent-glow", t.g);
+      document.querySelectorAll(".theme-pill").forEach(p => p.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+    }
+
+    function togglePause() {
+      paused = !paused;
+      const frame = document.getElementById("phone-frame");
+      const btn = document.getElementById("sim-stop");
+      const cap = document.getElementById("hud-capsule");
+      frame.classList.toggle("paused", paused);
+      btn.classList.toggle("paused", paused);
+      btn.textContent = paused ? "▶ Resume (Touch ID)" : "■ Stop";
+      cap.textContent = paused ? "MirrorUse · Paused (Touch ID required)" : "iPhone Mirroring · Ready";
+      if (paused) {
+        document.getElementById("sim-log").innerHTML =
+          `<span class="log-warn">MirrorUse paused by person.</span>\n` +
+          `<span class="log-dim">All reads, status, discovery, and clipboard RPCs are refused until you confirm Resume with Touch ID or password.</span>`;
+      } else {
+        runSim("snapshot", document.querySelector(".sim-btn"));
+      }
+    }
+
+    function runSim(kind, btn) {
+      if (paused) return;
+      document.querySelectorAll(".sim-btn").forEach(b => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      const scan = document.getElementById("scanline");
+      const cap = document.getElementById("hud-capsule");
+      const input = document.getElementById("phone-input");
+      const inputText = document.getElementById("phone-input-text");
+      const log = document.getElementById("sim-log");
+      const refs = ["ref1", "ref2", "ref3"].map(id => document.getElementById(id));
+      const pbStrip = document.getElementById("strip-pb");
+
+      scan.classList.remove("run");
+      void scan.offsetWidth;
+      input.classList.remove("active");
+
+      if (kind === "snapshot") {
+        scan.classList.add("run");
+        refs.forEach(r => r.style.display = "inline-block");
+        cap.textContent = "iPhone Mirroring · Read screen · 342 ms";
+        inputText.textContent = "Message…";
+        pbStrip.textContent = "Mac Clipboard: untouched";
+        log.innerHTML =
+          `<span class="log-k">$ mirror_snapshot()</span>\n` +
+          `<span class="log-ok">ok=true</span> elapsed=342ms nodes=3\n` +
+          `[content]\n` +
+          `  @1  "Hi! Ready for the release notes?"\n` +
+          `  @2  "Checking the build now."\n` +
+          `[bottom_bar]\n` +
+          `  @3  "Message…"`;
+      } else if (kind === "fill") {
+        refs.forEach(r => r.style.display = "inline-block");
+        input.classList.add("active");
+        cap.textContent = "iPhone Mirroring · Pasted · 318 ms";
+        inputText.textContent = "新版本 v0.2.0 已通过 63/63 测试，随时可发版！";
+        pbStrip.textContent = "Mac Clipboard: restored";
+        log.innerHTML =
+          `<span class="log-k">$ mirror_fill(target: "@3", text: "新版本 v0.2.0 已通过 63/63 测试，随时可发版！")</span>\n` +
+          `<span class="log-dim">auto -> mixed/long CJK detected -> managedPaste</span>\n` +
+          `1. snapshot Mac clipboard (PNG + text)\n` +
+          `2. write TransientType + AXMenuBar Cmd+V\n` +
+          `3. poll changeCount (0 external writes)\n` +
+          `4. restore Mac clipboard + OCR suffix check\n` +
+          `<span class="log-ok">ok=true</span> via=managedPaste(AXMenuBar)`;
+      } else if (kind === "clipboard") {
+        input.classList.add("active");
+        cap.textContent = "iPhone Mirroring · Staged slot 'draft'";
+        inputText.textContent = "Line 1: Release ready\\nLine 2: Zero pbcopy";
+        pbStrip.textContent = "Mac Clipboard: 0 writes during set";
+        log.innerHTML =
+          `<span class="log-k">$ mirror_clipboard(action: "set", slot: "draft", text: "...")</span>\n` +
+          `<span class="log-ok">ok=true</span> slot=draft macPasteboardTouched=false\n` +
+          `<span class="log-k">$ mirror_clipboard(action: "paste", slot: "draft", target: "@3")</span>\n` +
+          `<span class="log-dim">LaneGate["pasteboard"] locked -> atomic lease</span>\n` +
+          `<span class="log-ok">ok=true</span> restoredPreviousClipboard=true`;
+      } else if (kind === "conflict") {
+        input.classList.add("active");
+        cap.textContent = "iPhone Mirroring · Retried (attempt 2)";
+        inputText.textContent = "Clean payload delivered on attempt 2";
+        pbStrip.textContent = "Mac Clipboard: conflict caught";
+        log.innerHTML =
+          `<span class="log-k">$ mirror_clipboard(action: "paste", text: "Clean payload...")</span>\n` +
+          `<span class="log-warn">attempt 1: changeCount bumped by external agent!</span>\n` +
+          `  -> AXMenuBar Cmd+Z (Undo polluted paste)\n` +
+          `  -> retry attempt 2 under pasteLock...\n` +
+          `<span class="log-ok">ok=true</span> attempts=2 conflicts=1 restored=true`;
+      }
+    }
+
+    function showTab(key, btn) {
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+      if (btn) btn.classList.add("active");
+      document.getElementById("code-view").textContent = codeSnippets[key];
+    }
+
+    function copyInstall() {
+      const txt = document.getElementById("install-cmd").textContent;
+      navigator.clipboard?.writeText(txt).then(() => {
+        const b = document.getElementById("copy-install-btn");
+        b.textContent = i18n[currentLang].copied;
+        setTimeout(() => b.textContent = i18n[currentLang].copy_btn, 1600);
+      });
+    }
+
+    showTab("mcp");
+    runSim("snapshot", document.querySelector(".sim-btn"));
+  </script>
+</body>
+</html>
