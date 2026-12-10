@@ -349,6 +349,14 @@ Create or share JSON packs in `~/.config/iphone-mirror-use/packs/<pack-id>.json`
 
 ---
 
+## Changelog & Update Cadence
+
+![Update Cadence](./assets/changelog-activity.svg)
+
+Full release history lives in [`CHANGELOG.md`](./CHANGELOG.md) (generated from `git log` via `node scripts/update-changelog-chart.mjs`).
+
+---
+
 ## License
 
 MIT — see [`LICENSE`](./LICENSE).

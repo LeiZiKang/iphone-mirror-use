@@ -266,6 +266,24 @@
     .tools-table code { font-size: 12px; color: #d2c6ff; background: rgba(124, 98, 255, 0.12); padding: 2px 6px; border-radius: 5px; }
 
     /* Changelog */
+    .cadence-card {
+      background: var(--bg-card); border: 1px solid var(--border-strong); border-radius: var(--radius);
+      padding: 20px 22px 16px; margin-bottom: 18px;
+    }
+    .cadence-head {
+      display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .cadence-title { font-size: 15px; font-weight: 650; }
+    .cadence-meta { font-family: var(--font-mono); font-size: 12px; color: var(--fg-muted); }
+    .cadence-readout {
+      font-family: var(--font-mono); font-size: 11.5px; color: #d6ccff;
+      padding: 3px 9px; border-radius: 999px; background: rgba(124, 98, 255, 0.14);
+      border: 1px solid rgba(154, 130, 255, 0.28);
+    }
+    .cadence-svg { width: 100%; height: auto; display: block; overflow: visible; }
+    .cadence-bar { cursor: pointer; transition: opacity 0.14s ease, filter 0.14s ease; }
+    .cadence-bar:hover { filter: brightness(1.18); }
     .release-list { display: flex; flex-direction: column; gap: 16px; }
     .release {
       background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 22px;
@@ -531,6 +549,18 @@
           <h2 data-i18n="cl_title">Recent releases and verified milestones</h2>
           <p class="sec-desc" data-i18n="cl_desc">Tracked in Keep a Changelog format inside the repository.</p>
         </div>
+
+        <div class="cadence-card" aria-label="Update cadence chart">
+          <div class="cadence-head">
+            <div>
+              <div class="cadence-title" data-i18n="cadence_title">Update Cadence</div>
+              <div class="cadence-meta" id="cadence-meta">Loading git activity…</div>
+            </div>
+            <div class="cadence-readout" id="cadence-readout" data-i18n="cadence_hint">Hover any bar for daily commits</div>
+          </div>
+          <svg class="cadence-svg" id="cadence-svg" viewBox="0 0 840 200"></svg>
+        </div>
+
         <div class="release-list">
           <article class="release">
             <div class="release-head">
@@ -613,6 +643,7 @@
         s1_t: "Unhideable Metal Glow & Floating Stop", s1_d: "Active windows display a GPU glow hugging the real window corners plus a floating Stop button on every screen. Pausing blocks reads, status, discovery, and clipboard calls until you resume with Touch ID or password.",
         s2_t: "Hash-Chained Audit Log & Protected Apps", s2_d: "Every request records kernel-resolved caller identity (agent, model, effort, session) in a Keychain-signed chain, with an optional root-owned SMAppService helper (--system). System Settings, Keychain, password managers, terminals, and MirrorUse itself are refused.",
         cl_label: "Changelog", cl_title: "Recent releases and verified milestones", cl_desc: "Tracked in Keep a Changelog format inside the repository.",
+        cadence_title: "Update Cadence", cadence_hint: "Hover any bar for daily commits",
         cl_u1: "<strong>Managed Staging Clipboard &amp; Guarded Atomic Paste:</strong> Added <code>mirror_clipboard</code> (MCP tool #19) and <code>mirror-use clipboard</code> CLI with private memory slots, global pasteboard lock, multi-type snapshot/restore, transient clipboard-manager markers, locale-independent shortcut Paste/Undo, and <code>changeCount</code> conflict detection with Undo + retry.",
         cl_u2: "<strong>Smart iPhone Mirroring Routing:</strong> <code>fill</code> / <code>type</code> / <code>batch</code> now accept <code>inputMode</code> (<code>auto</code> | <code>keys</code> | <code>paste</code>); <code>auto</code> keeps short text zero-clipboard and routes long, mixed, or multiline iPhone text through guarded paste.",
         cl_u3: "<strong>OCR &amp; Security Parity:</strong> Added scrolled-tail OCR visibility matching, paused-state blocking and password redaction for <code>clipboard</code>, plus 10 new unit tests (63/63 passing).",
@@ -650,6 +681,7 @@
         s1_t: "不可关闭的 Metal 光效与全局急停", s1_d: "操作中的窗口边缘始终环绕贴合圆角的 GPU 光效，并在所有屏幕显示置顶红色 Stop 按钮。暂停后拒绝读屏、状态、发现和剪贴板调用，只有你本人用 Touch ID 或密码才能恢复。",
         s2_t: "防篡改审计链与受保护 App 拒绝", s2_d: "每次请求由内核识别调用方（Agent、模型、effort、会话），写入钥匙串签名哈希链，并支持可选 root 守护助手（--system）。系统设置、钥匙串、密码管理器、终端和 MirrorUse 自身默认拒绝操作。",
         cl_label: "更新日志", cl_title: "近期发布与已验证里程碑", cl_desc: "遵循 Keep a Changelog 格式，与仓库内 CHANGELOG.md 同步维护。",
+        cadence_title: "更新频率", cadence_hint: "悬停柱状图查看每日提交详情",
         cl_u1: "<strong>专属暂存剪贴板与受保护原子粘贴：</strong>新增 <code>mirror_clipboard</code>（第 19 个 MCP 工具）与 <code>mirror-use clipboard</code> CLI，支持私有内存槽位、全局剪贴板锁、多格式快照还原、TransientType 标记、跨语言快捷键粘贴/撤销及 <code>changeCount</code> 外部抢写检测与自动撤销重试。",
         cl_u2: "<strong>iPhone Mirroring 智能分流：</strong><code>fill</code> / <code>type</code> / <code>batch</code> 支持 <code>inputMode</code>（<code>auto</code> | <code>keys</code> | <code>paste</code>）；<code>auto</code> 下短文本继续 0 剪贴板直输，长中文/混排/多行自动切托管粘贴。",
         cl_u3: "<strong>OCR 与安全一致：</strong>补齐长文本单行滚动尾部 OCR 校验，将 <code>clipboard</code> 纳入暂停拒绝与密码框脱敏，新增 10 项单测（63/63 通过）。",
@@ -704,6 +736,7 @@ mirror-use clipboard paste --slot release --target @3 --settle --observe snapsho
         const key = el.getAttribute("data-i18n");
         if (i18n[lang][key]) el.innerHTML = i18n[lang][key];
       });
+      if (cadenceData) renderCadence(cadenceData);
     }
 
     function setGlow(name, btn) {
@@ -816,6 +849,88 @@ mirror-use clipboard paste --slot release --target @3 --settle --observe snapsho
         setTimeout(() => b.textContent = i18n[currentLang].copy_btn, 1600);
       });
     }
+
+    let cadenceData = null;
+
+    function renderCadence(data) {
+      cadenceData = data;
+      const svg = document.getElementById("cadence-svg");
+      const meta = document.getElementById("cadence-meta");
+      const readout = document.getElementById("cadence-readout");
+      if (!svg || !data || !data.days || !data.days.length) return;
+
+      meta.textContent = currentLang === "zh"
+        ? `${data.totalCommits} 次提交 · ${data.activeDays} 个活跃日 · ${data.startDate} → ${data.latestDate}`
+        : `${data.totalCommits} commits · ${data.activeDays} active days · ${data.startDate} → ${data.latestDate}`;
+      readout.textContent = i18n[currentLang].cadence_hint;
+
+      const W = 840, H = 200, padL = 38, padR = 18, padT = 18, padB = 30;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const days = data.days;
+      const maxBar = Math.max(1, ...days.map(d => d.commits));
+      const maxCum = Math.max(1, ...days.map(d => d.cumulative));
+      const stepX = plotW / days.length;
+      const barW = Math.max(8, Math.min(28, stepX * 0.54));
+
+      const grid = [0, 0.5, 1].map(t => {
+        const y = (padT + plotH * (1 - t)).toFixed(1);
+        const val = Math.round(maxBar * t);
+        return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(255,255,255,0.08)" ${t === 0 ? "" : 'stroke-dasharray="3 4"'} />` +
+          `<text x="${padL - 8}" y="${Number(y) + 4}" text-anchor="end" fill="#737089" font-size="10.5" font-family="SF Mono, ui-monospace, monospace">${val}</text>`;
+      }).join("");
+
+      const pts = days.map((d, i) => {
+        const cx = padL + stepX * (i + 0.5);
+        const cy = padT + plotH * (1 - d.cumulative / maxCum);
+        return `${cx.toFixed(1)},${cy.toFixed(1)}`;
+      }).join(" ");
+
+      const bars = days.map((d, i) => {
+        const cx = padL + stepX * (i + 0.5);
+        const x = cx - barW / 2;
+        const h = d.commits > 0 ? Math.max(6, (d.commits / maxBar) * plotH) : 2;
+        const y = padT + plotH - h;
+        const showLabel = i === 0 || i === days.length - 1 || d.commits > 0 || i % Math.ceil(days.length / 6) === 0;
+        const countEl = d.commits > 0
+          ? `<text x="${cx.toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle" fill="#e4dcff" font-size="10" font-weight="600" font-family="SF Mono, ui-monospace, monospace">${d.commits}</text>` : "";
+        const dateEl = showLabel
+          ? `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="${d.commits > 0 ? "#b8b4d2" : "#66647e"}" font-size="10" font-family="SF Mono, ui-monospace, monospace">${d.date.slice(5)}</text>` : "";
+        const dotEl = d.milestone
+          ? `<circle cx="${cx.toFixed(1)}" cy="${(padT + plotH * (1 - d.cumulative / maxCum)).toFixed(1)}" r="4" fill="#0d0d16" stroke="#c4b5fd" stroke-width="2"/>` : "";
+        return `<g class="cadence-bar" data-idx="${i}">` +
+          `<rect x="${(cx - stepX / 2).toFixed(1)}" y="${padT}" width="${stepX.toFixed(1)}" height="${plotH}" fill="transparent"/>` +
+          `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${d.commits > 0 ? "url(#webBarGrad)" : "rgba(255,255,255,0.06)"}"/>` +
+          countEl + dateEl + dotEl + `</g>`;
+      }).join("");
+
+      svg.innerHTML = `<defs><linearGradient id="webBarGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--accent-b)"/><stop offset="100%" stop-color="var(--accent-a)"/></linearGradient></defs>` +
+        grid + `<polyline fill="none" stroke="var(--accent-b)" stroke-opacity="0.52" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${pts}"/>` + bars;
+
+      svg.querySelectorAll(".cadence-bar").forEach(g => {
+        g.addEventListener("mouseenter", () => {
+          const d = days[Number(g.getAttribute("data-idx"))];
+          if (!d) return;
+          const ms = d.milestone ? ` · ${d.milestone}` : "";
+          readout.textContent = currentLang === "zh"
+            ? `${d.date} · ${d.commits} 次提交（累计 ${d.cumulative}）${ms}`
+            : `${d.date} · ${d.commits} commit${d.commits === 1 ? "" : "s"} (${d.cumulative} total)${ms}`;
+        });
+      });
+    }
+
+    fetch("./changelog-activity.json")
+      .then(r => r.ok ? r.json() : Promise.reject())
+      .then(renderCadence)
+      .catch(() => {
+        renderCadence({
+          startDate: "2026-12-01", latestDate: "2026-12-10", totalCommits: 20, activeDays: 3,
+          days: [
+            { date: "2026-12-01", commits: 11, cumulative: 11, milestone: "v0.1.0" },
+            { date: "2026-12-02", commits: 7, cumulative: 18, milestone: "v0.2.0" },
+            { date: "2026-12-10", commits: 2, cumulative: 20 }
+          ]
+        });
+      });
 
     showTab("mcp");
     runSim("snapshot", document.querySelector(".sim-btn"));

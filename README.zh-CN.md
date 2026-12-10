@@ -281,6 +281,14 @@ mirror-use --version
 
 ---
 
+## 更新日志与更新频率
+
+![更新频率](./assets/changelog-activity.svg)
+
+完整变更记录见 [`CHANGELOG.md`](./CHANGELOG.md)（图表由 `node scripts/update-changelog-chart.mjs` 基于 `git log` 自动生成）。
+
+---
+
 ## 开源协议
 
 MIT — 详见 [`LICENSE`](./LICENSE)。
