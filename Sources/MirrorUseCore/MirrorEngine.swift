@@ -30,11 +30,10 @@ public final class MirrorEngine: @unchecked Sendable {
 
     /// Written by the daemon for every request (nil only in tests and previews).
     public let audit: AuditLog?
+    public let pasteboard: ManagedPasteboard
 
-    public init(modeName: String = "daemon", activitySink: (any ActivitySink)? = nil, audit: AuditLog? = nil) {
-        self.modeName = modeName
-        self.activitySink = activitySink
-        self.audit = audit
+    public init(modeName: String = "daemon", activitySink: (any ActivitySink)? = nil, audit: AuditLog? = nil, pasteboard: ManagedPasteboard = .shared) {
+        self.modeName = modeName; self.activitySink = activitySink; self.audit = audit; self.pasteboard = pasteboard
     }
 
     /// Who sent the request being handled, as the daemon read it from the socket.
@@ -46,7 +45,7 @@ public final class MirrorEngine: @unchecked Sendable {
     /// app's focused element is one, or the request targets an `@ref` the last snapshot read as `password`.
     /// iPhone Mirroring can't tell (it's a video of the phone), so this is always false there.
     func typesIntoPasswordField(_ req: DaemonRequest) -> Bool {
-        guard ["type", "fill", "batch", "pack_run"].contains(req.method), let p = req.paramsJSON,
+        guard ["type", "fill", "batch", "pack_run", "clipboard"].contains(req.method), let p = req.paramsJSON,
               let obj = try? JSONSerialization.jsonObject(with: p) as? [String: Any] else { return false }
         let (appPart, _) = WindowLocator.splitWindowSelector(obj["app"] as? String)
         guard let target = try? AppRegistry.resolve(appPart), target.kind != .iphoneMirroring,
@@ -78,7 +77,7 @@ public final class MirrorEngine: @unchecked Sendable {
                                  daemonPid: getpid(), daemonBuild: MirrorUseVersion.build, note: note, binary: binary))
     }
 
-    private func ensureNotPaused() throws {
+    func ensureNotPaused() throws {
         if activitySink?.isPaused() == true {
             throw MirrorUseError.permissionDenied(
                 "MirrorUse is paused by the person (Stop). Stop and tell them; only they can resume it, from the MirrorUse menu bar icon or window."
@@ -235,15 +234,18 @@ public final class MirrorEngine: @unchecked Sendable {
     /// app's main window (menus and keys in a Mac app with several windows).
     private func laneKeys(method: String, paramsJSON: Data?) -> [String] {
         let laned: Set<String> = ["snapshot", "screenshot", "ocr", "click", "fill", "swipe", "scroll", "type", "key",
-                                  "click_text", "wait_text", "wait_change", "batch", "pack_run", "menu"]
+                                  "click_text", "wait_text", "wait_change", "batch", "pack_run", "menu", "clipboard"]
         guard laned.contains(method) else { return [] }
         let params = paramsJSON.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        if method == "clipboard", (params?["action"] as? String)?.lowercased() != "paste" { return [] }
         guard let (target, win) = try? resolveTarget(params?["app"] as? String) else { return [] }
         var keys = ["window:\(win.pid):\(win.windowID)"]
         // Mac app actions briefly make their window the app's active one: one at a time per app.
-        // Reads stay per window, so agents in different windows still read in parallel.
-        if target.kind == .macosApp, ["menu", "key", "click", "fill", "type", "swipe", "scroll", "click_text", "batch", "pack_run"].contains(method) {
+        if target.kind == .macosApp, ["menu", "key", "click", "fill", "type", "swipe", "scroll", "click_text", "batch", "pack_run", "clipboard"].contains(method) {
             keys.append("app:\(win.pid)")
+        }
+        if Self.requestNeedsPasteboardLane(method: method, target: target, params: params) {
+            keys.append("pasteboard")
         }
         // Anything that really takes the front (a brief foreground command, an iPhone scroll) runs
         // one at a time across all apps.
@@ -560,16 +562,11 @@ public final class MirrorEngine: @unchecked Sendable {
 
     // MARK: - Target Resolution (`@ref`, `text=...`, or `(x, y)`)
 
-    /// When an observation snapshot came back, flags typed text that doesn't show up anywhere on screen
-    /// (on iPhone Mirroring a keystroke into an unfocused screen still "succeeds").
-    private func checkTypedTextVisible(_ text: String, in receipt: ActionReceipt) -> ActionReceipt {
+    private func checkTypedTextVisible(_ text: String, in receipt: ActionReceipt, usedPaste: Bool = false) -> ActionReceipt {
         guard let snap = receipt.snapshot else { return receipt }
+        guard !Self.isTypedTextVisible(text, in: snap.nodes) else { return receipt }
         let needle = String(text.filter { !$0.isWhitespace }.prefix(8))
-        guard needle.count >= 2 else { return receipt }
-        let visible = snap.nodes.contains { node in
-            node.text.filter { !$0.isWhitespace }.localizedCaseInsensitiveContains(needle)
-        }
-        return visible ? receipt : receipt.with(warning: Self.iPhoneTypingWarning(needle))
+        return receipt.with(warning: Self.iPhoneTypingWarning(needle, usedPaste: usedPaste))
     }
 
     /// Share of characters two short strings have in common (0...1), for tolerating OCR misreads.
@@ -580,11 +577,6 @@ public final class MirrorEngine: @unchecked Sendable {
         var common = 0
         for ch in ca { if let i = pool.firstIndex(of: ch) { pool.remove(at: i); common += 1 } }
         return Double(common) / Double(max(ca.count, cb.count))
-    }
-
-    static func iPhoneTypingWarning(_ needle: String) -> String {
-        "Typed text \"\(needle)\" is not visible on screen afterwards. The field may not have had focus (tap it, then type again) "
-            + "or it is a password field. Look at the screen before going on."
     }
 
     /// A plain tap on a Mac / iOS-on-Mac app presses the control through Accessibility when there is one
@@ -761,13 +753,11 @@ public final class MirrorEngine: @unchecked Sendable {
         emitActivity(window: win, action: "fill", detail: Self.typedDetail(request.text), clickPoint: localPt, phase: "start")
 
         let typeRequest = TypeRequest(
-            app: request.app,
-            text: request.text,
-            pressEnter: request.pressEnter,
-            clearFirst: request.clearFirst,
-            charDelayMs: request.charDelayMs,
-            clearLength: resolved.matched?.text.count
+            app: request.app, text: request.text, pressEnter: request.pressEnter,
+            clearFirst: request.clearFirst, charDelayMs: request.charDelayMs,
+            clearLength: resolved.matched?.text.count, inputMode: request.inputMode
         )
+        let usePaste = Self.shouldUseManagedPaste(target: target, text: request.text, mode: request.inputMode)
         let focusDelayNs = UInt64(max(60, min(request.focusDelayMs, 3_000))) * 1_000_000
         let clickRequest = ClickRequest(app: request.app, x: resolved.x, y: resolved.y, normalized: resolved.normalized, clicks: 1, holdMs: 40)
         let clickReceipt: ActionReceipt
@@ -775,17 +765,16 @@ public final class MirrorEngine: @unchecked Sendable {
         if target.kind == .iphoneMirroring {
             clickReceipt = try BackgroundInput.click(window: win, request: clickRequest)
             try await Task.sleep(nanoseconds: focusDelayNs)
-            typeReceipt = try BackgroundInput.typeText(window: win, request: typeRequest)
+            typeReceipt = usePaste
+                ? try BackgroundInput.pasteText(window: win, target: target, request: typeRequest, pasteboard: pasteboard)
+                : try BackgroundInput.typeText(window: win, request: typeRequest)
         } else {
-            // iOS-on-Mac / Mac apps: write straight into the field under the point when Accessibility can
-            // see it; otherwise tap first (a search bar often opens a separate search screen) and use
-            // whichever field ends up focused.
             let local = CGPoint(x: localPt.x, y: localPt.y)
             var field = AccessibilityText.element(at: local, in: win)
-            if field == nil {
+            if field == nil || usePaste {
                 clickReceipt = try tap(target: target, window: win, request: clickRequest)
                 try await Task.sleep(nanoseconds: focusDelayNs)
-                field = AccessibilityText.waitForFocusedElement(pid: win.pid, timeout: 1.5)
+                field = AccessibilityText.waitForFocusedElement(pid: win.pid, timeout: usePaste ? 0.5 : 1.5)
                     ?? AccessibilityText.element(at: local, in: win)
             } else {
                 clickReceipt = ActionReceipt(
@@ -795,35 +784,28 @@ public final class MirrorEngine: @unchecked Sendable {
                     deliveryMethod: "AX"
                 )
             }
-            typeReceipt = try BackgroundInput.typeTextViaAccessibility(window: win, element: field, request: typeRequest)
+            typeReceipt = usePaste
+                ? try BackgroundInput.pasteText(window: win, target: target, request: typeRequest, element: field, pasteboard: pasteboard)
+                : try BackgroundInput.typeTextViaAccessibility(window: win, element: field, request: typeRequest)
         }
 
         let label = resolved.matched.map { "\"\($0.text)\" " } ?? ""
         let base = ActionReceipt(
-            ok: true,
-            action: "fill",
+            ok: true, action: "fill",
             detail: "app=\(target.id) \(label)(\(Int(round(resolved.x))),\(Int(round(resolved.y)))) len=\(request.text.count) enter=\(request.pressEnter)",
             focusStolen: clickReceipt.focusStolen || typeReceipt.focusStolen,
             cursorMoved: clickReceipt.cursorMoved || typeReceipt.cursorMoved,
             frontmostAppBefore: clickReceipt.frontmostAppBefore,
             frontmostAppAfter: typeReceipt.frontmostAppAfter,
             deliveryMethod: typeReceipt.deliveryMethod,
-            matchedItem: resolved.matched
+            matchedItem: resolved.matched, warning: typeReceipt.warning
         )
         let finalReceipt = try await finalize(
-            appParam: request.app,
-            receipt: base,
-            startedAtNs: t0,
-            window: win,
-            beforeFP: beforeFP,
-            waitAfterMs: request.waitAfterMs,
-            settle: request.settle,
-            observe: request.observe,
-            screenshotOptions: request.screenshotOptions
+            appParam: request.app, receipt: base, startedAtNs: t0, window: win, beforeFP: beforeFP,
+            waitAfterMs: request.waitAfterMs, settle: request.settle, observe: request.observe, screenshotOptions: request.screenshotOptions
         )
         emitActivity(window: win, action: "fill", detail: Self.typedDetail(request.text), phase: "finish", elapsedMs: finalReceipt.elapsedMs)
-        // Mac apps were already checked by reading the field back through Accessibility.
-        return target.kind == .iphoneMirroring ? checkTypedTextVisible(request.text, in: finalReceipt) : finalReceipt
+        return target.kind == .iphoneMirroring ? checkTypedTextVisible(request.text, in: finalReceipt, usedPaste: usePaste) : finalReceipt
     }
 
     public func swipe(_ request: SwipeRequest) async throws -> ActionReceipt {
@@ -875,38 +857,32 @@ public final class MirrorEngine: @unchecked Sendable {
         try ensureNotPaused()
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (target, win) = try resolveTarget(request.app)
-        emitActivity(window: win, action: "type", detail: Self.typedDetail(request.text), phase: "start")
+        let usePaste = Self.shouldUseManagedPaste(target: target, text: request.text, mode: request.inputMode)
+        let activityKind = usePaste ? "paste" : "type"
+        emitActivity(window: win, action: activityKind, detail: Self.typedDetail(request.text), phase: "start")
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (await captureBefore(win)) : nil
-        let receipt = target.kind == .iphoneMirroring
-            ? try BackgroundInput.typeText(window: win, request: request)
-            : try BackgroundInput.typeTextViaAccessibility(window: win, element: nil, request: request)
+        let receipt: ActionReceipt
+        if usePaste {
+            receipt = try BackgroundInput.pasteText(window: win, target: target, request: request, pasteboard: pasteboard)
+        } else {
+            receipt = target.kind == .iphoneMirroring
+                ? try BackgroundInput.typeText(window: win, request: request)
+                : try BackgroundInput.typeTextViaAccessibility(window: win, element: nil, request: request)
+        }
         let finalReceipt = try await finalize(
-            appParam: request.app,
-            receipt: receipt,
-            startedAtNs: t0,
-            window: win,
-            beforeFP: beforeFP,
-            waitAfterMs: request.waitAfterMs,
-            settle: request.settle,
-            observe: request.observe,
-            screenshotOptions: request.screenshotOptions
+            appParam: request.app, receipt: receipt, startedAtNs: t0, window: win, beforeFP: beforeFP,
+            waitAfterMs: request.waitAfterMs, settle: request.settle, observe: request.observe, screenshotOptions: request.screenshotOptions
         )
-        emitActivity(window: win, action: "type", detail: Self.typedDetail(request.text), phase: "finish", elapsedMs: finalReceipt.elapsedMs)
+        emitActivity(window: win, action: activityKind, detail: Self.typedDetail(request.text), phase: "finish", elapsedMs: finalReceipt.elapsedMs)
         if target.kind == .iphoneMirroring, finalReceipt.snapshot == nil {
-            // iPhone Mirroring gives no way to read a field back, and keystrokes into an unfocused field or
-            // the phone's pinyin keyboard still "succeed". Check the screen so the agent isn't misled.
-            if let snap = try? await snapshot(SnapshotOptions(app: request.app, fast: false, withScreenshot: false)) {
+            if let snap = try? await snapshot(SnapshotOptions(app: request.app, fast: false, withScreenshot: false)),
+               !Self.isTypedTextVisible(request.text, in: snap.nodes) {
                 let needle = String(request.text.filter { !$0.isWhitespace }.prefix(8))
-                let visible = needle.count < 2 || snap.nodes.contains {
-                    $0.text.filter { !$0.isWhitespace }.localizedCaseInsensitiveContains(needle)
-                }
-                if !visible {
-                    return finalReceipt.with(warning: Self.iPhoneTypingWarning(needle))
-                }
+                return finalReceipt.with(warning: Self.iPhoneTypingWarning(needle, usedPaste: usePaste))
             }
             return finalReceipt
         }
-        return target.kind == .iphoneMirroring ? checkTypedTextVisible(request.text, in: finalReceipt) : finalReceipt
+        return target.kind == .iphoneMirroring ? checkTypedTextVisible(request.text, in: finalReceipt, usedPaste: usePaste) : finalReceipt
     }
 
     public func pressKey(_ request: KeyRequest) async throws -> ActionReceipt {
@@ -1092,16 +1068,10 @@ public final class MirrorEngine: @unchecked Sendable {
                     throw MirrorUseError.invalidArgument("Batch step 'fill' requires text.")
                 }
                 receipt = try await fill(FillRequest(
-                    app: request.app,
-                    target: step.target,
-                    occurrence: step.occurrence ?? 0,
-                    x: step.x,
-                    y: step.y,
-                    normalized: step.normalized ?? false,
-                    text: text,
-                    clearFirst: step.clearFirst ?? false,
-                    pressEnter: step.pressEnter ?? false,
-                    observe: .none
+                    app: request.app, target: step.target, occurrence: step.occurrence ?? 0,
+                    x: step.x, y: step.y, normalized: step.normalized ?? false, text: text,
+                    clearFirst: step.clearFirst ?? false, pressEnter: step.pressEnter ?? false,
+                    observe: .none, inputMode: step.inputMode
                 ))
             case "swipe", "drag":
                 guard let x1 = step.x1, let y1 = step.y1, let x2 = step.x2, let y2 = step.y2 else {
@@ -1131,12 +1101,18 @@ public final class MirrorEngine: @unchecked Sendable {
                     throw MirrorUseError.invalidArgument("Batch step 'type' requires text.")
                 }
                 receipt = try await typeText(TypeRequest(
-                    app: request.app,
-                    text: text,
-                    pressEnter: step.pressEnter ?? false,
-                    clearFirst: step.clearFirst ?? false,
-                    observe: .none
+                    app: request.app, text: text, pressEnter: step.pressEnter ?? false,
+                    clearFirst: step.clearFirst ?? false, observe: .none, inputMode: step.inputMode
                 ))
+            case "paste":
+                let res = try await clipboard(ClipboardRequest(
+                    action: "paste", slot: step.slot, text: step.text, app: request.app,
+                    target: step.target, occurrence: step.occurrence ?? 0, x: step.x, y: step.y,
+                    normalized: step.normalized ?? false, clearFirst: step.clearFirst ?? false,
+                    pressEnter: step.pressEnter ?? false, observe: .none
+                ))
+                guard let pasteReceipt = res.receipt else { throw MirrorUseError.inputFailed("Paste step produced no receipt.") }
+                receipt = pasteReceipt
             case "menu":
                 guard let path = step.path ?? step.text else {
                     throw MirrorUseError.invalidArgument("Batch step 'menu' requires path, e.g. \"Product > Build\".")
@@ -1353,7 +1329,7 @@ public final class MirrorEngine: @unchecked Sendable {
                 changed = await waitUntilSettled(window: window, baseline: fp, timeoutMs: 2_500, stableMs: 220, changeThreshold: 0.012)
             }
             // Typing changes too few pixels to count; its own read-back / visibility check covers it.
-            if !changed && warning == nil && receipt.action != "type" && receipt.action != "fill" {
+            if !changed && warning == nil && !["type", "fill", "paste"].contains(receipt.action) {
                 warning = "The screen did not change within 2.5 s after this \(receipt.action); it may not have taken effect. Check the screen before going on."
             }
         }
@@ -1436,7 +1412,7 @@ public final class MirrorEngine: @unchecked Sendable {
     /// and (iPhone) what is on screen. `health` stays available so `doctor` can still show permissions.
     static let appMethods: Set<String> = [
         "snapshot", "screenshot", "ocr", "click", "fill", "swipe", "scroll", "type", "key", "menu",
-        "click_text", "wait_text", "wait_change", "batch", "pack_run", "status", "apps_list", "apps_discover",
+        "click_text", "wait_text", "wait_change", "batch", "pack_run", "status", "apps_list", "apps_discover", "clipboard",
     ]
 
     private func dispatchUnlocked(_ req: DaemonRequest) async -> DaemonResponse {
@@ -1568,6 +1544,10 @@ public final class MirrorEngine: @unchecked Sendable {
             case "type":
                 guard let p = req.paramsJSON else { throw MirrorUseError.invalidArgument("Missing type params") }
                 let res = try await typeText(try decoder.decode(TypeRequest.self, from: p))
+                return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(res))
+            case "clipboard":
+                guard let p = req.paramsJSON else { throw MirrorUseError.invalidArgument("Missing clipboard params") }
+                let res = try await clipboard(try decoder.decode(ClipboardRequest.self, from: p))
                 return DaemonResponse(id: req.id, ok: true, resultJSON: try encoder.encode(res))
             case "key":
                 guard let p = req.paramsJSON else { throw MirrorUseError.invalidArgument("Missing key params") }

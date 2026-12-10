@@ -473,20 +473,12 @@ struct MirrorUseCLIApp {
                 throw MirrorUseError.invalidArgument("Usage: mirror-use fill --target <@ref|text=...> --text <text> [--clear] [--enter]")
             }
             let req = FillRequest(
-                app: appTarget,
-                target: target,
-                occurrence: intFlag(args, "--occurrence") ?? 0,
-                x: doubleFlag(args, "--x"),
-                y: doubleFlag(args, "--y"),
-                normalized: hasFlag(args, "--normalized"),
-                text: text,
-                clearFirst: hasFlag(args, "--clear"),
-                pressEnter: hasFlag(args, "--enter"),
-                focusDelayMs: intFlag(args, "--focus-delay-ms") ?? 220,
-                charDelayMs: intFlag(args, "--char-delay-ms") ?? 16,
-                waitAfterMs: intFlag(args, "--wait-ms") ?? 0,
-                settle: hasFlag(args, "--settle"),
-                observe: parseObserveFlag(args)
+                app: appTarget, target: target, occurrence: intFlag(args, "--occurrence") ?? 0,
+                x: doubleFlag(args, "--x"), y: doubleFlag(args, "--y"), normalized: hasFlag(args, "--normalized"),
+                text: text, clearFirst: hasFlag(args, "--clear"), pressEnter: hasFlag(args, "--enter"),
+                focusDelayMs: intFlag(args, "--focus-delay-ms") ?? 220, charDelayMs: intFlag(args, "--char-delay-ms") ?? 16,
+                waitAfterMs: intFlag(args, "--wait-ms") ?? 0, settle: hasFlag(args, "--settle"),
+                observe: parseObserveFlag(args), inputMode: try parseInputModeFlag(args)
             )
             let data = try await executor.call(method: "fill", params: req)
             printPrettyData(data)
@@ -494,20 +486,18 @@ struct MirrorUseCLIApp {
         case "type":
             let pos = positionalArgs(args)
             guard let text = flagValue(args, "--text") ?? pos.first else {
-                throw MirrorUseError.invalidArgument("Usage: mirror-use type <text> [--clear] [--enter]")
+                throw MirrorUseError.invalidArgument("Usage: mirror-use type <text> [--clear] [--enter] [--paste|--keys|--input-mode auto|keys|paste]")
             }
             let req = TypeRequest(
-                app: appTarget,
-                text: text,
-                pressEnter: hasFlag(args, "--enter"),
-                clearFirst: hasFlag(args, "--clear"),
-                charDelayMs: intFlag(args, "--char-delay-ms") ?? 16,
-                waitAfterMs: intFlag(args, "--wait-ms") ?? 0,
-                settle: hasFlag(args, "--settle"),
-                observe: parseObserveFlag(args)
+                app: appTarget, text: text, pressEnter: hasFlag(args, "--enter"), clearFirst: hasFlag(args, "--clear"),
+                charDelayMs: intFlag(args, "--char-delay-ms") ?? 16, waitAfterMs: intFlag(args, "--wait-ms") ?? 0,
+                settle: hasFlag(args, "--settle"), observe: parseObserveFlag(args), inputMode: try parseInputModeFlag(args)
             )
             let data = try await executor.call(method: "type", params: req)
             printPrettyData(data)
+
+        case "clipboard":
+            try await runClipboardCLI(args: args, appTarget: appTarget, executor: executor)
 
         case "key":
             let pos = positionalArgs(args)
@@ -733,29 +723,21 @@ struct MirrorUseCLIApp {
         "--char-delay-ms", "--repeat", "--dir", "--delta", "--dx", "--dy",
         "--steps", "--step-delay-ms", "--duration-ms", "--timeout-ms", "--poll-ms",
         "--stable-ms", "--threshold", "--json", "--with-screenshot", "--param", "--hint", "--file",
-        "--name", "--bundle", "--kind", "--scroll", "--alias", "--pack", "--path",
+        "--name", "--bundle", "--kind", "--scroll", "--alias", "--pack", "--path", "--input-mode", "--slot",
     ]
 
-    private static func hasFlag(_ args: [String], _ flag: String) -> Bool {
-        args.contains(flag)
-    }
+    static func hasFlag(_ args: [String], _ flag: String) -> Bool { args.contains(flag) }
 
-    private static func flagValue(_ args: [String], _ flag: String) -> String? {
+    static func flagValue(_ args: [String], _ flag: String) -> String? {
         guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
         let next = args[idx + 1]
         if next.hasPrefix("--") && flag == "--with-screenshot" { return nil }
         return next
     }
 
-    private static func intFlag(_ args: [String], _ flag: String) -> Int? {
-        flagValue(args, flag).flatMap(Int.init)
-    }
-
-    private static func doubleFlag(_ args: [String], _ flag: String) -> Double? {
-        flagValue(args, flag).flatMap(Double.init)
-    }
-
-    private static func positionalArgs(_ args: [String]) -> [String] {
+    static func intFlag(_ args: [String], _ flag: String) -> Int? { flagValue(args, flag).flatMap(Int.init) }
+    static func doubleFlag(_ args: [String], _ flag: String) -> Double? { flagValue(args, flag).flatMap(Double.init) }
+    static func positionalArgs(_ args: [String]) -> [String] {
         var out: [String] = []
         var i = 0
         while i < args.count {
@@ -777,21 +759,21 @@ struct MirrorUseCLIApp {
         return vals.count == 4 ? vals : nil
     }
 
-    private static func parseObserveFlag(_ args: [String], default def: ObserveMode = .none) -> ObserveMode {
+    static func parseObserveFlag(_ args: [String], default def: ObserveMode = .none) -> ObserveMode {
         guard let raw = flagValue(args, "--observe")?.lowercased(),
               let mode = ObserveMode(rawValue: raw) else { return def }
         return mode
     }
 
     /// `--json` on its own asks for the full receipt; `--json '{...}'` is batch's inline input.
-    private static var wantsFullJSON: Bool {
+    static var wantsFullJSON: Bool {
         let a = CommandLine.arguments
         guard let i = a.firstIndex(of: "--json") else { return false }
         let next = i + 1 < a.count ? a[i + 1].trimmingCharacters(in: .whitespaces) : ""
         return !(next.hasPrefix("{") || next.hasPrefix("["))
     }
 
-    private static func printPrettyData(_ data: Data) {
+    static func printPrettyData(_ data: Data) {
         // An action that came back with a snapshot: print a one-line receipt and the snapshot's text map
         // instead of every node twice (agents read the text; `--json` gives the full structure).
         if !wantsFullJSON, let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -843,8 +825,9 @@ struct MirrorUseCLIApp {
                                                         Mac apps read from Accessibility; --ocr adds text recognition
           mirror-use screenshot --out path [options]    Silent background screenshot (--crop, --grid, --annotate, --scale)
           mirror-use click <@ref|text=...|x y>          Background tap / long-press (--hold-ms 600); Mac apps: Accessibility press
-          mirror-use fill --target @ref --text "..."    Atomic click + clear (--clear) + type + Enter (--enter) + observe
-          mirror-use type "<text>" [--enter] [--clear]  Background Unicode typing (ASCII, Chinese, emoji; zero clipboard)
+          mirror-use fill --target @ref --text "..."    Atomic click + clear (--clear) + input (--paste|--keys) + Enter (--enter)
+          mirror-use type "<text>" [--enter] [--clear]  Background text input (--paste|--keys|--input-mode auto|keys|paste)
+          mirror-use clipboard set|get|clear|list|paste MirrorUse private staging clipboard + guarded atomic paste (--slot <name>)
           mirror-use key <home|app_switcher|spotlight|return|delete|cmd+a>  (Mac apps: menu shortcuts press the menu item)
           mirror-use menu "Product > Build"             Mac apps: press a menu item for the target window
                                                         --foreground (click/key/menu): bring the app forward

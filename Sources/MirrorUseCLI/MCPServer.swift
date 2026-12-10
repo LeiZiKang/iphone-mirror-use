@@ -5,7 +5,7 @@ import MirrorUseCore
 /// Claude Code, Claude Desktop, and Cursor.
 /// Writes strictly newline-delimited JSON-RPC responses to stdout; diagnostics go to stderr only.
 final class MCPServer {
-    private let executor: CommandExecutor
+    let executor: CommandExecutor
 
     init(executor: CommandExecutor) {
         self.executor = executor
@@ -221,44 +221,43 @@ final class MCPServer {
                     throw MirrorUseError.invalidArgument("mirror_fill requires 'text'.")
                 }
                 let req = FillRequest(
-                    app: stringArg(args, "app"),
-                    target: stringArg(args, "target"),
+                    app: stringArg(args, "app"), target: stringArg(args, "target"),
                     occurrence: intArg(args, "occurrence", default: 0),
-                    x: optDoubleArg(args, "x"),
-                    y: optDoubleArg(args, "y"),
+                    x: optDoubleArg(args, "x"), y: optDoubleArg(args, "y"),
                     normalized: boolArg(args, "normalized", default: false),
-                    text: text,
-                    clearFirst: boolArg(args, "clearFirst", default: false),
+                    text: text, clearFirst: boolArg(args, "clearFirst", default: false),
                     pressEnter: boolArg(args, "pressEnter", default: false),
                     focusDelayMs: intArg(args, "focusDelayMs", default: 220),
                     charDelayMs: intArg(args, "charDelayMs", default: 16),
                     waitAfterMs: intArg(args, "waitAfterMs", default: 0),
                     settle: boolArg(args, "settle", default: true),
                     observe: parseObserve(stringArg(args, "observe"), default: .snapshot),
-                    screenshotOptions: parseShotOptions(args)
+                    screenshotOptions: parseShotOptions(args),
+                    inputMode: try parseInputMode(stringArg(args, "inputMode"))
                 )
                 let data = try await executor.call(method: "fill", params: req)
-                let receipt = try decoder.decode(ActionReceipt.self, from: data)
-                return receiptContent(receipt)
+                return receiptContent(try decoder.decode(ActionReceipt.self, from: data))
 
             case "mirror_type":
                 guard let text = stringArg(args, "text") else {
                     throw MirrorUseError.invalidArgument("mirror_type requires 'text'.")
                 }
                 let req = TypeRequest(
-                    app: stringArg(args, "app"),
-                    text: text,
+                    app: stringArg(args, "app"), text: text,
                     pressEnter: boolArg(args, "pressEnter", default: false),
                     clearFirst: boolArg(args, "clearFirst", default: false),
                     charDelayMs: intArg(args, "charDelayMs", default: 16),
                     waitAfterMs: intArg(args, "waitAfterMs", default: 0),
                     settle: boolArg(args, "settle", default: false),
                     observe: parseObserve(stringArg(args, "observe"), default: .none),
-                    screenshotOptions: parseShotOptions(args)
+                    screenshotOptions: parseShotOptions(args),
+                    inputMode: try parseInputMode(stringArg(args, "inputMode"))
                 )
                 let data = try await executor.call(method: "type", params: req)
-                let receipt = try decoder.decode(ActionReceipt.self, from: data)
-                return receiptContent(receipt)
+                return receiptContent(try decoder.decode(ActionReceipt.self, from: data))
+
+            case "mirror_clipboard":
+                return try await handleClipboardTool(args: args, decoder: decoder)
 
             case "mirror_key":
                 guard let key = stringArg(args, "key") else {
@@ -483,7 +482,7 @@ final class MCPServer {
         return ["content": content, "isError": false]
     }
 
-    private func receiptContent(_ r: ActionReceipt) -> [String: Any] {
+    func receiptContent(_ r: ActionReceipt) -> [String: Any] {
         var lines: [String] = [
             "ok=\(r.ok) action=\(r.action) \(r.detail) (\(r.elapsedMs)ms | focusStolen=\(r.focusStolen) cursorMoved=\(r.cursorMoved) via=\(r.deliveryMethod))" + (r.warning.map { "\nWARNING: \($0)" } ?? "")
         ]
@@ -535,7 +534,7 @@ final class MCPServer {
         fflush(stdout)
     }
 
-    private func prettyJSON<T: Encodable>(_ value: T) -> String {
+    func prettyJSON<T: Encodable>(_ value: T) -> String {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? enc.encode(value),
@@ -547,28 +546,19 @@ final class MCPServer {
 
     // MARK: - Argument Parsers
 
-    private func stringArg(_ dict: [String: Any], _ key: String) -> String? {
-        dict[key] as? String
-    }
-
-    private func boolArg(_ dict: [String: Any], _ key: String, default def: Bool) -> Bool {
-        if let b = dict[key] as? Bool { return b }
-        return def
-    }
-
-    private func intArg(_ dict: [String: Any], _ key: String, default def: Int) -> Int {
+    func stringArg(_ dict: [String: Any], _ key: String) -> String? { dict[key] as? String }
+    func boolArg(_ dict: [String: Any], _ key: String, default def: Bool) -> Bool { (dict[key] as? Bool) ?? def }
+    func intArg(_ dict: [String: Any], _ key: String, default def: Int) -> Int {
         if let n = dict[key] as? Int { return n }
         if let d = dict[key] as? Double { return Int(d) }
         return def
     }
-
-    private func doubleArg(_ dict: [String: Any], _ key: String, default def: Double) -> Double {
+    func doubleArg(_ dict: [String: Any], _ key: String, default def: Double) -> Double {
         if let d = dict[key] as? Double { return d }
         if let n = dict[key] as? Int { return Double(n) }
         return def
     }
-
-    private func optDoubleArg(_ dict: [String: Any], _ key: String) -> Double? {
+    func optDoubleArg(_ dict: [String: Any], _ key: String) -> Double? {
         if let d = dict[key] as? Double { return d }
         if let n = dict[key] as? Int { return Double(n) }
         return nil
@@ -584,12 +574,12 @@ final class MCPServer {
         return out.count == arr.count ? out : nil
     }
 
-    private func parseObserve(_ raw: String?, default def: ObserveMode) -> ObserveMode {
+    func parseObserve(_ raw: String?, default def: ObserveMode) -> ObserveMode {
         guard let raw = raw?.lowercased(), let mode = ObserveMode(rawValue: raw) else { return def }
         return mode
     }
 
-    private func parseShotOptions(_ args: [String: Any]) -> ScreenshotOptions? {
+    func parseShotOptions(_ args: [String: Any]) -> ScreenshotOptions? {
         guard args["annotate"] != nil || args["grid"] != nil || args["scale"] != nil else { return nil }
         return ScreenshotOptions(
             scale: doubleArg(args, "scale", default: 1.0),
@@ -699,6 +689,7 @@ final class MCPServer {
                     "text": ["type": "string", "description": "Text to type (ASCII, Chinese, Japanese, emoji)."],
                     "clearFirst": ["type": "boolean", "description": "Select all + delete before typing (default false)."],
                     "pressEnter": ["type": "boolean", "description": "Press Return after typing (default false)."],
+                    "inputMode": ["type": "string", "enum": ["auto", "keys", "paste"], "description": "Delivery mode: 'auto' (default; uses managed paste for long/mixed/multiline text on iPhone Mirroring), 'keys' (zero clipboard), or 'paste' (MirrorUse guarded paste with restore)."],
                     "settle": ["type": "boolean", "description": "Wait adaptively for UI settle after typing (default true)."],
                     "observe": ["type": "string", "enum": ["none", "snapshot", "screenshot", "both"], "description": "Observation to return afterward (default snapshot)."],
                 ],
@@ -706,7 +697,7 @@ final class MCPServer {
         ],
         [
             "name": "mirror_type",
-            "description": "Type Unicode text (ASCII, Chinese, emoji) into the focused text field of the target app, silently in the background (no clipboard, no focus change). Mac / iOS-on-Mac apps get the text through Accessibility and it is read back to confirm.",
+            "description": "Type Unicode text (ASCII, Chinese, emoji) into the focused text field of the target app silently in the background. On iPhone Mirroring, 'auto' uses key events for short single-run text and MirrorUse's guarded paste (conflict-checked + restored) for long, mixed, or multiline text. Do not use shell pbcopy.",
             "inputSchema": [
                 "type": "object",
                 "required": ["text"],
@@ -715,11 +706,13 @@ final class MCPServer {
                     "clearFirst": ["type": "boolean"],
                     "pressEnter": ["type": "boolean"],
                     "charDelayMs": ["type": "integer"],
+                    "inputMode": ["type": "string", "enum": ["auto", "keys", "paste"]],
                     "settle": ["type": "boolean"],
                     "observe": ["type": "string", "enum": ["none", "snapshot", "screenshot", "both"]],
                 ],
             ],
         ],
+        clipboardToolDefinition,
         [
             "name": "mirror_key",
             "description": "Send a key, or an iPhone Mirroring shortcut, silently in the background. Supports 'home' (Cmd+1), 'app_switcher' (Cmd+2), 'spotlight' (Cmd+3), 'return', 'delete', 'escape', 'tab', arrows, and modifier combos like 'cmd+a'. In Mac apps a shortcut that belongs to a menu item (cmd+b) presses that item for the target window.",
@@ -827,7 +820,7 @@ final class MCPServer {
                             "type": "object",
                             "required": ["op"],
                             "properties": [
-                                "op": ["type": "string", "enum": ["click", "long_press", "fill", "type", "key", "scroll", "swipe", "click_text", "wait_text", "wait_change", "wait"]],
+                                "op": ["type": "string", "enum": ["click", "long_press", "fill", "type", "paste", "key", "scroll", "swipe", "click_text", "wait_text", "wait_change", "wait"]],
                                 "target": ["type": "string"],
                                 "x": ["type": "number"],
                                 "y": ["type": "number"],
@@ -932,7 +925,7 @@ final class MCPServer {
         // Automatically attach the optional `app` parameter to every action/observation tool schema.
         let appTools: Set<String> = [
             "mirror_snapshot", "mirror_screenshot", "mirror_click", "mirror_fill",
-            "mirror_type", "mirror_key", "mirror_scroll", "mirror_swipe",
+            "mirror_type", "mirror_clipboard", "mirror_key", "mirror_scroll", "mirror_swipe",
             "mirror_ocr", "mirror_wait", "mirror_batch", "mirror_pack_list", "mirror_pack_run",
             "mirror_status", "mirror_menu",
         ]

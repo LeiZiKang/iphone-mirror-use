@@ -18,8 +18,7 @@ struct HUDActivity {
 
     private static let verbs: [String: (active: String, done: String)] = [
         "click": ("Tapping", "Tapped"),
-        "fill": ("Filling", "Filled"),
-        "type": ("Typing", "Typed"),
+        "fill": ("Filling", "Filled"), "type": ("Typing", "Typed"), "paste": ("Pasting", "Pasted"),
         "key": ("Pressing", "Pressed"),
         "swipe": ("Swiping", "Swiped"),
         "scroll": ("Scrolling", "Scrolled"),
@@ -39,7 +38,7 @@ struct HUDActivity {
         if d.count > 28 { d = String(d.prefix(28)) + "…" }
         var parts: [String] = []
         if !d.isEmpty {
-            parts.append(["click", "fill", "type"].contains(action) ? "“\(d)”" : d)
+            parts.append(["click", "fill", "type", "paste"].contains(action) ? "“\(d)”" : d)
         }
         if finished, let ms = elapsedMs { parts.append("\(ms) ms") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")

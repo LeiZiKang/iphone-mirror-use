@@ -423,39 +423,22 @@ public struct FillRequest: Codable, Sendable {
     public var settle: Bool
     public var observe: ObserveMode
     public var screenshotOptions: ScreenshotOptions?
+    public var inputMode: TextInputMode?
 
     public init(
-        app: String? = nil,
-        target: String? = nil,
-        occurrence: Int = 0,
-        x: Double? = nil,
-        y: Double? = nil,
-        normalized: Bool = false,
-        text: String,
-        clearFirst: Bool = false,
-        pressEnter: Bool = false,
-        focusDelayMs: Int = 220,
-        charDelayMs: Int = 16,
-        waitAfterMs: Int = 0,
-        settle: Bool = false,
-        observe: ObserveMode = .none,
-        screenshotOptions: ScreenshotOptions? = nil
+        app: String? = nil, target: String? = nil, occurrence: Int = 0,
+        x: Double? = nil, y: Double? = nil, normalized: Bool = false,
+        text: String, clearFirst: Bool = false, pressEnter: Bool = false,
+        focusDelayMs: Int = 220, charDelayMs: Int = 16, waitAfterMs: Int = 0,
+        settle: Bool = false, observe: ObserveMode = .none,
+        screenshotOptions: ScreenshotOptions? = nil, inputMode: TextInputMode? = nil
     ) {
-        self.app = app
-        self.target = target
-        self.occurrence = occurrence
-        self.x = x
-        self.y = y
-        self.normalized = normalized
-        self.text = text
-        self.clearFirst = clearFirst
-        self.pressEnter = pressEnter
-        self.focusDelayMs = focusDelayMs
-        self.charDelayMs = charDelayMs
-        self.waitAfterMs = waitAfterMs
-        self.settle = settle
-        self.observe = observe
-        self.screenshotOptions = screenshotOptions
+        self.app = app; self.target = target; self.occurrence = occurrence
+        self.x = x; self.y = y; self.normalized = normalized
+        self.text = text; self.clearFirst = clearFirst; self.pressEnter = pressEnter
+        self.focusDelayMs = focusDelayMs; self.charDelayMs = charDelayMs; self.waitAfterMs = waitAfterMs
+        self.settle = settle; self.observe = observe; self.screenshotOptions = screenshotOptions
+        self.inputMode = inputMode
     }
 }
 
@@ -567,29 +550,18 @@ public struct TypeRequest: Codable, Sendable {
     /// iPhone only: length of the text already in the field (when the agent targeted it), so
     /// `clearFirst` knows how many characters to delete.
     public var clearLength: Int?
+    public var inputMode: TextInputMode?
 
     public init(
-        app: String? = nil,
-        text: String,
-        pressEnter: Bool = false,
-        clearFirst: Bool = false,
-        charDelayMs: Int = 16,
-        waitAfterMs: Int = 0,
-        settle: Bool = false,
-        observe: ObserveMode = .none,
-        screenshotOptions: ScreenshotOptions? = nil,
-        clearLength: Int? = nil
+        app: String? = nil, text: String, pressEnter: Bool = false, clearFirst: Bool = false,
+        charDelayMs: Int = 16, waitAfterMs: Int = 0, settle: Bool = false,
+        observe: ObserveMode = .none, screenshotOptions: ScreenshotOptions? = nil,
+        clearLength: Int? = nil, inputMode: TextInputMode? = nil
     ) {
-        self.clearLength = clearLength
-        self.app = app
-        self.text = text
-        self.pressEnter = pressEnter
-        self.clearFirst = clearFirst
-        self.charDelayMs = charDelayMs
-        self.waitAfterMs = waitAfterMs
-        self.settle = settle
-        self.observe = observe
-        self.screenshotOptions = screenshotOptions
+        self.clearLength = clearLength; self.inputMode = inputMode
+        self.app = app; self.text = text; self.pressEnter = pressEnter
+        self.clearFirst = clearFirst; self.charDelayMs = charDelayMs; self.waitAfterMs = waitAfterMs
+        self.settle = settle; self.observe = observe; self.screenshotOptions = screenshotOptions
     }
 }
 
@@ -781,6 +753,8 @@ public struct BatchStep: Codable, Sendable {
     public var path: String?
     /// `click`, `key` and `menu` steps in Mac apps: briefly bring the app forward.
     public var foreground: Bool?
+    public var inputMode: TextInputMode?
+    public var slot: String?
 }
 
 public struct BatchRequest: Codable, Sendable {

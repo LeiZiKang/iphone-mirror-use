@@ -94,7 +94,7 @@ public enum BackgroundInput {
         }
     }
 
-    private static func withGuard(
+    static func withGuard(
         action: String,
         detail: String,
         deliveryMethod: String,
@@ -594,6 +594,21 @@ public enum BackgroundInput {
         return units
     }
 
+    static func clearIPhoneField(window: MirrorWindowInfo, clearLength: Int?) throws {
+        // Neither Select All nor Cmd+A reaches iOS text fields (and Cmd+A can trigger pinyin);
+        // delete forward then backward from wherever the tap placed the caret.
+        let deletes = min(max((clearLength ?? 30) + 6, 12), 120)
+        let forwardDelete = String(UnicodeScalar(NSDeleteFunctionKey)!)
+        for _ in 0..<deletes {
+            try sendNSEventKey(window: window, keyCode: 117, characters: forwardDelete, modifiers: [.function])
+            usleep(10_000)
+        }
+        for _ in 0..<deletes {
+            try sendNSEventKey(window: window, keyCode: 51, characters: "\u{7f}", modifiers: [])
+            usleep(10_000)
+        }
+    }
+
     public static func typeText(window: MirrorWindowInfo, request: TypeRequest) throws -> ActionReceipt {
         try requireIPhoneMirroringForSyntheticKeys(window)
         let charDelayUs = UInt32(max(4, min(request.charDelayMs, 250))) * 1000
@@ -605,24 +620,7 @@ public enum BackgroundInput {
             deliveryMethod: "NSEvent.keyEvent+Unicode+postToPid"
         ) {
             ensureBackgroundActivated(window: window)
-            if request.clearFirst {
-                // Neither the Edit menu's Select All nor Cmd+A reaches iOS text fields (with a Chinese
-                // keyboard on the phone, Cmd+A even starts pinyin input). On the phone Cmd+Delete deletes
-                // only a word, Cmd+arrows don't move the caret and Shift+Cmd+Up doesn't select, while
-                // plain Delete and Forward Delete work one character at a time. The tap that focused the
-                // field may have put the caret anywhere, so delete forward, then backward, as many times as
-                // there can be characters (both do nothing in an empty field).
-                let deletes = min(max((request.clearLength ?? 30) + 6, 12), 120)
-                let forwardDelete = String(UnicodeScalar(NSDeleteFunctionKey)!)
-                for _ in 0..<deletes {
-                    try sendNSEventKey(window: window, keyCode: 117, characters: forwardDelete, modifiers: [.function])
-                    usleep(10_000)
-                }
-                for _ in 0..<deletes {
-                    try sendNSEventKey(window: window, keyCode: 51, characters: "\u{7f}", modifiers: [])
-                    usleep(10_000)
-                }
-            }
+            if request.clearFirst { try clearIPhoneField(window: window, clearLength: request.clearLength) }
 
             for unit in typingUnits(request.text) {
                 let ch: Character = unit.count == 1 ? unit.first! : "x"
@@ -1252,7 +1250,7 @@ public enum BackgroundInput {
         }
     }
 
-    private static func sendNSEventKey(
+    static func sendNSEventKey(
         window: MirrorWindowInfo,
         keyCode: CGKeyCode,
         characters: String,

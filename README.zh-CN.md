@@ -242,8 +242,13 @@ mirror-use click @4 --settle --observe snapshot
 mirror-use click "text=信息" --settle --observe snapshot
 mirror-use click --x 120 --y 300
 
-# 点输入框、清空、输入中英文（不碰剪贴板）、回车
+# 点输入框、清空、输入中英文、回车
+# （短文本纯后台零剪贴板直输；iPhone 长中文/中英混排/多行自动走 MirrorUse 托管原子粘贴并还原原剪贴板）
 mirror-use fill --target @2 --text "全栈工程师" --clear --enter --settle --observe snapshot
+
+# 先写入 MirrorUse 私有剪贴板（不碰 Mac 全局剪贴板），再原子粘贴并防外部污染检测/还原
+mirror-use clipboard set "Hello，这是一段较长的中英混排消息" --slot draft
+mirror-use clipboard paste --slot draft --target @2 --settle --observe snapshot
 
 # 一次调用执行多步
 mirror-use batch --json '{

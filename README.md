@@ -36,7 +36,7 @@ Many mobile apps (especially job boards, banking, messaging, and consumer apps) 
   - Collapse multi-step flows into **one round-trip** with `mirror_fill`, `mirror_batch`, and adaptive visual settling (`settle: true` / `mirror_wait` via 32×64 frame-diff fingerprinting).
 - **Extensible Multi-App Registry (`~/.config/iphone-mirror-use/apps.json`)**:
   - Works out of the box on **iPhone Mirroring** (`defaultApp: "iphone-mirroring"`), AND lets users register any Apple Silicon **iOS-on-Mac (`UIKitForMac`)** or macOS app in `apps.json` (see [`apps.example.json`](./apps.example.json)).
-  - Acts as both a pluggable multi-app router (`--app <id|alias>` / `app` parameter on all 17 MCP tools) and an explicit safety allowlist so agents only touch apps you register.
+  - Acts as both a pluggable multi-app router (`--app <id|alias>` / `app` parameter on all 19 MCP tools) and an explicit safety allowlist so agents only touch apps you register.
   - Each app gets its own isolated `@1..@N` ref cache, and iOS-on-Mac apps automatically use **100% background `AXScroll`** (`AXScrollDownByPage` / `AXScrollUpByPage`) with zero focus or cursor stealing.
 - **Add any app without a new release**: the apps an agent may operate are data, not code. Run `mirror-use app discover` to list running windows, then `mirror-use app add <id> --name "<Name>" --bundle <bundle id> --kind ios_on_mac|macos_app` (or call `mirror_apps` from an agent). Accessibility-based tapping, typing and scrolling work for any Mac or iOS-on-Mac app; app-specific know-how goes into an Experience Pack.
 - **Metal GPU Live Activity HUD & Menu Bar Emergency Stop (`MirrorUse.app`)**:
@@ -249,13 +249,13 @@ Agents pause until you accept the new build: resume from the menu bar or the Mir
 
 ---
 
-## MCP Tools (18 Tools)
+## MCP Tools (19 Tools)
 
 | Category | Tools |
 |---|---|
 | **App Registry** | `mirror_apps` (`list` / `discover` / `add` / `remove` in `~/.config/iphone-mirror-use/apps.json`); every tool below also accepts optional `app` and `window` |
 | **Observe** | `mirror_status`, `mirror_snapshot` (fast `@1..@N` text map + optional Set-of-Mark image), `mirror_screenshot` (`crop` Retina zoom / `grid` / `annotate`), `mirror_ocr` |
-| **Act (Background)** | `mirror_click` (`@ref` / `text=...` / `x,y`), `mirror_fill` (click + clear + Unicode type + Enter + observe), `mirror_type` (ASCII/Chinese/Emoji), `mirror_key` (`home`/`app_switcher`/`spotlight`/`control_center`/`return`/`delete`/`escape`/`cmd+a..z`), `mirror_swipe`, `mirror_scroll`, `mirror_menu` (Mac apps: `Product > Build`-style menu paths for one window) |
+| **Act (Background)** | `mirror_click` (`@ref` / `text=...` / `x,y`), `mirror_fill` (click + clear + Unicode input + Enter + observe; supports `inputMode: auto\|keys\|paste`), `mirror_type` (ASCII/Chinese/Emoji), `mirror_clipboard` (private staging slots + guarded atomic paste with `changeCount` conflict check, Undo/retry, and clipboard restore), `mirror_key` (`home`/`app_switcher`/`spotlight`/`control_center`/`return`/`delete`/`escape`/`cmd+a..z`), `mirror_swipe`, `mirror_scroll`, `mirror_menu` (Mac apps: `Product > Build`-style menu paths for one window) |
 | **Flow & Speed** | `mirror_wait` (wait for text or visual settle), `mirror_batch` (multi-step macro in 1 turn) |
 | **Experience Packs** | `mirror_pack_list` (auto-match current app), `mirror_pack_get`, `mirror_pack_run` (`{{param}}` recipes), `mirror_pack_save` (agent self-learning) |
 
@@ -276,8 +276,13 @@ mirror-use click @4 --settle --observe snapshot
 mirror-use click "text=Messages" --settle --observe snapshot
 mirror-use click --x 120 --y 300
 
-# Tap a field, clear it, type Chinese or English (no clipboard), press Return
+# Tap a field, clear it, input Chinese or English, press Return
+# (short text uses zero-clipboard key events; long/mixed/multiline iPhone text uses MirrorUse's guarded paste + restore)
 mirror-use fill --target @2 --text "全栈工程师" --clear --enter --settle --observe snapshot
+
+# Stage text in MirrorUse's private clipboard (does not touch macOS clipboard) and paste atomically
+mirror-use clipboard set "Hello，这是一段较长的中英混排消息" --slot draft
+mirror-use clipboard paste --slot draft --target @2 --settle --observe snapshot
 
 # Several steps in one call
 mirror-use batch --json '{
