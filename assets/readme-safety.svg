@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="540" height="290" viewBox="0 0 540 290" role="img" aria-label="MirrorUse oversight: unhideable Metal glow, floating Stop button with Touch ID resume, Keychain-signed hash-chained audit log, and protected apps refusal">
+  <defs>
+    <linearGradient id="sbg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#12111e"/>
+      <stop offset="100%" stop-color="#0b0b13"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="539" height="289" rx="14" fill="url(#sbg)" stroke="#252438"/>
+  <text x="22" y="32" fill="#f4f3fa" font-size="14" font-weight="650" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">Visible, Recorded &amp; Stoppable</text>
+  <text x="22" y="49" fill="#8e8ca8" font-size="11.5" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">Enforced inside MirrorUse.app — never left to agent prompts</text>
+
+  <!-- Row 1: Glow + Stop -->
+  <rect x="22" y="68" width="496" height="58" rx="11" fill="#171626" stroke="#2d2b45"/>
+  <text x="36" y="90" fill="#f4f3fa" font-size="12" font-weight="600" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">Unhideable Metal Glow &amp; Multi-Screen Stop</text>
+  <text x="36" y="110" fill="#9e9cb3" font-size="11" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">Themes: Violet · Sapphire · Frost · Mint · Paused = Amber (Touch ID resume)</text>
+  <circle cx="446" cy="86" r="5" fill="#8b6eff"/>
+  <circle cx="462" cy="86" r="5" fill="#3b82f6"/>
+  <circle cx="478" cy="86" r="5" fill="#e2e8f0"/>
+  <circle cx="494" cy="86" r="5" fill="#34d399"/>
+
+  <!-- Row 2: Audit Log -->
+  <rect x="22" y="138" width="496" height="58" rx="11" fill="#171626" stroke="#2d2b45"/>
+  <text x="36" y="160" fill="#f4f3fa" font-size="12" font-weight="600" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">Tamper-Evident Audit Chain + Optional Root Helper</text>
+  <text x="36" y="180" fill="#9e9cb3" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">SHA-256 chain · Keychain HMAC · Unified Log · --system root copy</text>
+
+  <!-- Row 3: Protected Apps -->
+  <rect x="22" y="208" width="496" height="58" rx="11" fill="#171626" stroke="#472830"/>
+  <text x="36" y="230" fill="#f4f3fa" font-size="12" font-weight="600" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">Protected Apps Refused Automatically</text>
+  <text x="36" y="250" fill="#fca5a5" font-size="10.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">System Settings · Keychain · Passwords · Terminals · Agent Hosts · MirrorUse</text>
+</svg>

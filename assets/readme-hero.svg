@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="440" viewBox="0 0 1120 440" role="img" aria-label="iphone-mirror-use overview: background iPhone Mirroring with Violet Metal glow, zero focus steal, managed clipboard, and floating Stop control">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b0b12"/>
+      <stop offset="50%" stop-color="#11101d"/>
+      <stop offset="100%" stop-color="#0a0a11"/>
+    </linearGradient>
+    <radialGradient id="aura" cx="50%" cy="48%" r="36%">
+      <stop offset="0%" stop-color="#7c62ff" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#7c62ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="violetStroke" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#b392ff"/>
+      <stop offset="100%" stop-color="#6b52ff"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="10" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1119" height="439" rx="18" fill="url(#bg)" stroke="#232236"/>
+  <rect x="0" y="0" width="1120" height="440" rx="18" fill="url(#aura)"/>
+
+  <!-- Left Card: Your Foreground IDE (Untouched) -->
+  <g transform="translate(36, 46)">
+    <rect width="340" height="310" rx="14" fill="#13131f" stroke="#28283c"/>
+    <circle cx="20" cy="20" r="5" fill="#ff5f57"/>
+    <circle cx="36" cy="20" r="5" fill="#febc2e"/>
+    <circle cx="52" cy="20" r="5" fill="#28c840"/>
+    <text x="72" y="24" fill="#a7a4be" font-size="11.5" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">Your Active IDE — Frontmost Window</text>
+    <rect x="216" y="42" width="108" height="22" rx="11" fill="#133326" stroke="#27694d"/>
+    <circle cx="229" cy="53" r="3.5" fill="#34d399"/>
+    <text x="239" y="56.5" fill="#86efac" font-size="10.5" font-weight="600" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">Focus intact</text>
+    <text x="20" y="57" fill="#d8d6ec" font-size="12" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">AppView.swift</text>
+    <line x1="16" y1="74" x2="324" y2="74" stroke="#222235"/>
+    <g font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5">
+      <text x="20" y="102" fill="#5e5c78">14</text><text x="48" y="102" fill="#a78bfa">struct</text><text x="96" y="102" fill="#e6e4f7">ContentView: View {</text>
+      <text x="20" y="126" fill="#5e5c78">15</text><text x="64" y="126" fill="#a78bfa">var</text><text x="92" y="126" fill="#e6e4f7">body: some View {</text>
+      <text x="20" y="150" fill="#5e5c78">16</text><text x="80" y="150" fill="#93c5fd">VStack</text><text x="128" y="150" fill="#e6e4f7">(spacing: 12) {</text>
+      <text x="20" y="174" fill="#5e5c78">17</text><text x="96" y="174" fill="#e6e4f7">HeaderBar()</text>
+      <text x="20" y="198" fill="#5e5c78">18</text><text x="96" y="198" fill="#e6e4f7">TimelineList()</text><rect x="195" y="186" width="2" height="15" fill="#a78bfa"/>
+      <text x="20" y="222" fill="#5e5c78">19</text><text x="80" y="222" fill="#e6e4f7">}</text>
+      <text x="20" y="246" fill="#5e5c78">20</text><text x="64" y="246" fill="#e6e4f7">}</text>
+      <text x="20" y="270" fill="#5e5c78">21</text><text x="48" y="270" fill="#e6e4f7">}</text>
+    </g>
+    <rect x="16" y="282" width="308" height="16" rx="4" fill="#0d0d16"/>
+    <text x="24" y="293.5" fill="#7c7a96" font-size="10" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">You keep typing · Physical cursor never moves</text>
+  </g>
+
+  <!-- Center: iPhone Mirroring Window with Violet Metal Glow -->
+  <g transform="translate(454, 52)">
+    <!-- HUD Capsule -->
+    <rect x="-18" y="-26" width="248" height="24" rx="12" fill="#171626" stroke="#474172"/>
+    <circle cx="-4" cy="-14" r="4" fill="#a792ff"/>
+    <text x="8" y="-10" fill="#ece8ff" font-size="11" font-weight="550" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">iPhone Mirroring · Pasted · 318 ms</text>
+
+    <!-- Glowing Frame -->
+    <rect x="0" y="8" width="212" height="330" rx="34" fill="none" stroke="url(#violetStroke)" stroke-width="3.5" filter="url(#glow)" opacity="0.85"/>
+    <rect x="0" y="8" width="212" height="330" rx="34" fill="#0f0f1a" stroke="url(#violetStroke)" stroke-width="2"/>
+    <rect x="74" y="20" width="64" height="14" rx="7" fill="#05050a"/>
+
+    <!-- OCR @ref Nodes -->
+    <rect x="16" y="54" width="148" height="44" rx="12" fill="#1c1c2c"/>
+    <rect x="24" y="62" width="22" height="14" rx="4" fill="#e84317"/>
+    <text x="35" y="72.5" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">@1</text>
+    <text x="52" y="73" fill="#e6e4f7" font-size="11" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">Ready to ship?</text>
+    <text x="24" y="89" fill="#8f8da8" font-size="9.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">[content] 0.99</text>
+
+    <rect x="46" y="110" width="150" height="44" rx="12" fill="#2c2452" stroke="#5b49b8" stroke-opacity="0.5"/>
+    <rect x="54" y="118" width="22" height="14" rx="4" fill="#e84317"/>
+    <text x="65" y="128.5" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">@2</text>
+    <text x="82" y="129" fill="#f4f3fa" font-size="11" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">Checking build…</text>
+    <text x="54" y="145" fill="#b7ade6" font-size="9.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">Vision OCR · 342 ms</text>
+
+    <!-- Active Input Box -->
+    <rect x="16" y="232" width="180" height="72" rx="14" fill="#191630" stroke="#a792ff" stroke-width="1.5"/>
+    <rect x="24" y="242" width="22" height="14" rx="4" fill="#e84317"/>
+    <text x="35" y="252.5" text-anchor="middle" fill="#fff" font-size="9.5" font-weight="700" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">@3</text>
+    <text x="52" y="253" fill="#f4f3fa" font-size="10.5" font-family="-apple-system,BlinkMacSystemFont,PingFang SC,sans-serif">v0.2.0 测试全绿</text>
+    <text x="24" y="272" fill="#dcd6ff" font-size="10.5" font-family="-apple-system,BlinkMacSystemFont,PingFang SC,sans-serif">已通过专属剪贴板原子粘贴</text>
+    <text x="24" y="292" fill="#8f8da8" font-size="9" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">via=managedPaste(AXMenuBar)</text>
+
+    <!-- Home Indicator -->
+    <rect x="70" y="324" width="72" height="4" rx="2" fill="#3a3952"/>
+  </g>
+
+  <!-- Right Top Card: Floating Oversight List + Stop -->
+  <g transform="translate(724, 46)">
+    <rect width="360" height="146" rx="14" fill="#13131f" stroke="#2a2940"/>
+    <circle cx="22" cy="24" r="5" fill="#a792ff"/>
+    <text x="36" y="28" fill="#f4f3fa" font-size="12.5" font-weight="650" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">MirrorUse · Active Agents</text>
+    <rect x="246" y="13" width="98" height="24" rx="8" fill="#4c161b" stroke="#dc2626"/>
+    <text x="295" y="28.5" text-anchor="middle" fill="#fecaca" font-size="11" font-weight="650" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">■ Stop all</text>
+    <line x1="16" y1="48" x2="344" y2="48" stroke="#222235"/>
+    <text x="18" y="70" fill="#d8d4f0" font-size="11.5" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">iPhone Mirroring</text>
+    <text x="342" y="70" text-anchor="end" fill="#a792ff" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">Pasting @3</text>
+    <text x="18" y="89" fill="#8e8ca8" font-size="10.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">caller: agent · mcp · audit #23228</text>
+    <rect x="18" y="106" width="324" height="24" rx="7" fill="#0d0d16" stroke="#222235"/>
+    <text x="28" y="121.5" fill="#9e9cb3" font-size="10.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">Resume after Stop requires Touch ID / password</text>
+  </g>
+
+  <!-- Right Bottom Card: MCP Action Receipt -->
+  <g transform="translate(724, 210)">
+    <rect width="360" height="146" rx="14" fill="#13131f" stroke="#2a2940"/>
+    <text x="18" y="26" fill="#a792ff" font-size="11.5" font-weight="600" font-family="ui-monospace,SFMono-Regular,Menlo,monospace">$ mirror_fill(target: "@3", text: "…")</text>
+    <line x1="16" y1="38" x2="344" y2="38" stroke="#222235"/>
+    <g font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">
+      <text x="18" y="60" fill="#34d399">ok=true</text><text x="74" y="60" fill="#d8d4f0">elapsed=318ms</text>
+      <text x="18" y="82" fill="#d8d4f0">focusStolen=</text><text x="102" y="82" fill="#34d399">false</text>
+      <text x="158" y="82" fill="#d8d4f0">cursorMoved=</text><text x="242" y="82" fill="#34d399">false</text>
+      <text x="18" y="104" fill="#d8d4f0">clipboardRestored=</text><text x="142" y="104" fill="#34d399">true</text>
+      <text x="18" y="126" fill="#8e8ca8">conflictsDetected=0 · ocrVerified=true</text>
+    </g>
+  </g>
+
+  <!-- Bottom Caption Bar -->
+  <text x="560" y="416" text-anchor="middle" fill="#8e8ca8" font-size="12" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">Native Swift (macOS 14+) · ScreenCaptureKit · Apple Vision OCR · Managed Staging Clipboard · 19 MCP Tools + CLI</text>
+</svg>
