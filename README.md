@@ -17,7 +17,7 @@ Built in native Swift for macOS 14+ (`ScreenCaptureKit` + Apple `Vision` + `Acce
 - **Managed staging clipboard & guarded atomic paste**: Agents stage text in private `mirror_clipboard` slots (zero macOS clipboard touch), and MirrorUse borrows `NSPasteboard.general` under a global lock for one brief atomic paste with `TransientType` markers, locale-independent `Cmd+V`, `changeCount` conflict detection (auto-Undo + retry), and full multi-type clipboard restoration. Short single-run text stays 100% off the clipboard.
 - **Multi-agent & multi-window parallelism**: Per-window `LaneGate` queuing runs different apps and windows concurrently (`--window` for Xcode or document windows), with background `AXPress`, `AXScroll`, crash-safe `AXValue` typing, `mirror_menu`, and modal-dialog protection.
 - **Extensible app allowlist & Experience Packs**: Register any Mac or iOS-on-Mac app dynamically in `~/.config/iphone-mirror-use/apps.json` (`mirror-use app discover` / `add`) without rebuilding, and share reusable `{{param}}` playbooks in `~/.config/iphone-mirror-use/packs/`.
-- **Unhideable Metal GPU glow & floating Stop**: Every operated window glows around its real rounded corners (Violet, Sapphire, Frost, Mint; Pause is always Amber) with a multi-screen Stop overlay and Touch ID / password resume.
+- **Unhideable Metal GPU glow & floating Stop**: Every operated window glows around its real rounded corners (Violet, Sapphire, Frost, Mint; Pause is always Amber) with one draggable Stop pill and Touch ID / password resume.
 - **Tamper-evident audit chain**: Every request runs inside `MirrorUse.app` (`--direct` removed) and is logged with kernel-resolved caller info in a Keychain-signed SHA-256 chain + macOS unified log, with an optional root-owned admin helper (`./scripts/build-app.sh --system`).
 
 | Managed Staging Clipboard | Visible, Recorded & Stoppable |
@@ -129,9 +129,10 @@ mirror-use --app xcode --window MyApp menu "View > Navigators > Find"
 
 Goal: for an agent that plays by the rules, every action is **visible, stoppable, and traceable**. MirrorUse is not designed to contain a malicious agent that already holds shell access outside MirrorUse.
 
+- **Appearance**: Choose Dock Only (default), Dock & Menu Bar or Menu Bar Only. Drag the pill to either edge of any display. Hover to expand after it shrinks at 1.8 seconds. Use **Reset Floating Pill Position** in Appearance or the menu bar to return to the lower right. Security alerts stay open until resumed.
 - **Stop & Touch ID**: Clicking the floating red **Stop** button (or `mirror-use pause`) immediately blocks reads, `status`, discovery, clipboard, and actions until you confirm **Resume** with Touch ID or password. Replacing the binary also pauses agents until you approve the new build.
 - **Protected apps**: System Settings, Keychain Access, Passwords, password managers, terminals, Script Editor, Automator, Shortcuts, Activity Monitor, agent hosts (Claude, Codex/ChatGPT, Antigravity, Cursor, VS Code, Windsurf), Surge, and MirrorUse itself are refused and omitted from discovery.
-- **Audit logs**: Daily hash-chained + Keychain-signed files in `~/Library/Application Support/MirrorUse/audit/` plus a copy in macOS unified log (`mirror-use audit [--tail N] [--verify]`; root-only copy via `sudo mirror-use audit --admin`). Mac password fields (`AXSecureTextField`) log character count only.
+- **Audit logs**: Daily hash-chained + Keychain-signed files in `~/Library/Application Support/MirrorUse/audit/` plus a copy in macOS unified log (`mirror-use audit [--tail N] [--verify]`; root-only copy via `sudo /Library/Application\ Support/MirrorUse/MirrorUse.app/Contents/MacOS/MirrorUse audit --admin`). Mac password fields (`AXSecureTextField`) log character count only.
 
 <details>
 <summary><strong>Guarantee matrix &amp; Known limits (default install vs. root-owned <code>--system</code>)</strong></summary>
@@ -153,7 +154,7 @@ The default install (`~/Applications`, no helper) is the weaker column; the root
 - **No per-app limits on iPhone**: MirrorUse sees a video stream of the phone (including Messages codes, Settings, and payment apps) and cannot detect iPhone password fields; disable password-free payments if agents operate your phone.
 - **Host app permissions bypass MirrorUse**: Grant Accessibility and Screen Recording only to `MirrorUse.app`, not to terminals or agent host apps.
 - **Delete old signed copies**: macOS trusts apps by signature; remove outdated copies of `MirrorUse.app` after security updates.
-- **Typed text in user log**: Your user audit copy keeps typed text in full (except Mac password fields) and is readable by processes running as you.
+- **Typed text in user log**: Your user audit copy keeps typed text in full (except detected Mac password fields and Mac fill, batch and pack requests with changing focus) and is readable by processes running as you.
 
 </details>
 
@@ -176,7 +177,7 @@ The default install (`~/Applications`, no helper) is the weaker column; the root
 | `state=in_use` on iPhone Mirroring | Lock the iPhone; mirroring pauses while the phone is unlocked. |
 | MirrorUse paused &amp; agent can't resume | By design: resume from the menu bar or MirrorUse window (Touch ID / password). |
 | `<App> is protected` | Agents cannot operate protected apps through MirrorUse; perform that step yourself. |
-| `mirror-use audit --admin` asks for sudo | Admin copy is root-only: run `sudo mirror-use audit --admin`. |
+| `mirror-use audit --admin` asks for sudo | Admin copy is root-only: run `sudo /Library/Application\ Support/MirrorUse/MirrorUse.app/Contents/MacOS/MirrorUse audit --admin`. |
 | Xcode Build/Run does nothing | Add `--foreground` (or use `xcodebuild`). Answer blocking modal dialogs first. |
 | Agent seems to run old code | Compare `mirror-use --version` with `git log -1` and rerun `./scripts/build-app.sh`. |
 

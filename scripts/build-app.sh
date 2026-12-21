@@ -1,7 +1,8 @@
 #!/bin/zsh
-# Build mirror-use CLI + MirrorUse.app (LSUIElement background daemon bundle).
+# Build mirror-use CLI + MirrorUse.app (single executable bundle).
 #
 # Usage:
+#   ./scripts/build-app.sh --stage-only  Package in a new /tmp directory without installing or stopping the daemon.
 #   ./scripts/build-app.sh            Install to ~/Applications/MirrorUse.app (user-writable: no admin helper).
 #   ./scripts/build-app.sh --system   Build and sign a copy, then print the sudo commands that install it to
 #                                     /Library/Application Support/MirrorUse/MirrorUse.app (root-owned). Only
@@ -18,16 +19,22 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+STAGE_ONLY=0
 SYSTEM_INSTALL=0
 for arg in "$@"; do
   case "$arg" in
+    --stage-only) STAGE_ONLY=1 ;;
     --system) SYSTEM_INSTALL=1 ;;
     -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "Unknown option: $arg" >&2; exit 2 ;;
   esac
 done
 SYSTEM_APP="/Library/Application Support/MirrorUse/MirrorUse.app"
-if [[ $SYSTEM_INSTALL == 1 ]]; then
+if [[ $STAGE_ONLY == 1 ]]; then
+  [[ $SYSTEM_INSTALL == 0 ]] || exit 2
+  stage="$(mktemp -d /tmp/mirror-use.XXXXXXXX)"
+  APP_DIR="$stage/MirrorUse.app"
+elif [[ $SYSTEM_INSTALL == 1 ]]; then
   APP_DIR="$ROOT/.build/stage/MirrorUse.app"
   rm -rf "$APP_DIR"
 else
@@ -39,13 +46,13 @@ echo "[1/4] Building release binary via SwiftPM..."
 cd "$ROOT"
 swift build -c release
 
-BINARY="$ROOT/.build/release/mirror-use"
+BINARY="$(swift build -c release --show-bin-path)/mirror-use"
 if [[ ! -x "$BINARY" ]]; then
   echo "ERROR: Built binary not found at $BINARY" >&2
   exit 1
 fi
 
-if [[ $SYSTEM_INSTALL == 1 ]]; then
+if [[ $STAGE_ONLY == 1 || $SYSTEM_INSTALL == 1 ]]; then
   echo "[2/4] Leaving the running daemon alone (it pauses when you replace the installed copy)."
 else
   echo "[2/4] Stopping any running MirrorUse daemon..."
@@ -83,8 +90,6 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
   <string>__BUILD_STAMP__</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
-  <key>LSUIElement</key>
-  <true/>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>
@@ -145,6 +150,10 @@ esac
 echo "REMINDER: anyone who can use this signing key without asking you can build a copy macOS treats as MirrorUse." >&2
 echo "          In Keychain Access, set the key's access to ask every time (or keep it in a separate, locked keychain)." >&2
 
+if [[ $STAGE_ONLY == 1 ]]; then
+  echo "$APP_DIR"
+  exit 0
+fi
 if [[ $SYSTEM_INSTALL == 0 ]]; then
   mkdir -p "$BIN_LINK_DIR"
   ln -sf "$APP_DIR/Contents/MacOS/MirrorUse" "$BIN_LINK_DIR/mirror-use"

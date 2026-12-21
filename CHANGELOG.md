@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+- Replaced per-display activity lists with one edge-snapping Stop pill. Hover for lane details. Security alerts stay visible until resumed.
+- Added Dock Only, Dock & Menu Bar and Menu Bar Only, with support for saved preferences.
+- Restricted root audit reads to trusted installations. Mac fill and batch requests redact input before focus changes and recheck secure fields before typing.
+- Added isolated packaging with `scripts/build-app.sh --stage-only`, static SwiftUI previews and macOS CI.
+
 ### Added
 - **MirrorUse Managed Clipboard & Guarded Atomic Paste** (`603f1ab`):
   - Private in-memory staging slots (`mirror_clipboard` MCP tool #19 and `mirror-use clipboard set|get|clear|list|paste [--slot <name>]`) that never touch `NSPasteboard.general` while staged.

@@ -50,6 +50,7 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
         model.refreshPermissions()
         self.model = model
         self.mainWindow = MainWindowController(model: model, actions: MirrorUseActions(
+            resetPosition: { [weak self] in self?.board?.reset() },
             togglePause: { [weak self] in self?.togglePause() },
             setPresence: { [weak self] in self?.setPresence($0) },
             setTheme: { [weak self] id in
@@ -90,28 +91,30 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
         }
     }
 
-    // MARK: - Presence (Dock or menu bar, never both)
+    // MARK: - Presence (Dock and menu bar)
 
     @MainActor
     private func applyPresence() {
         let presence = Presence.current
         model?.presence = presence
         switch presence {
-        case .dock:
+        case .dockOnly:
             if let item = statusItem {
                 NSStatusBar.system.removeStatusItem(item)
                 statusItem = nil
             }
             NSApp.setActivationPolicy(.regular)
             updateDockIcon(force: true)
-        case .menuBar:
-            NSApp.applicationIconImage = nil
-            NSApp.setActivationPolicy(.accessory)
+        case .menuBarOnly, .dockAndMenuBar:
+            NSApp.setActivationPolicy(presence == .menuBarOnly ? .accessory : .regular)
+            if presence == .menuBarOnly { NSApp.applicationIconImage = nil }
+            else { updateDockIcon(force: true) }
             if statusItem == nil {
                 let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
                 let menu = NSMenu()
                 menu.delegate = self
                 item.menu = menu
+                item.autosaveName = Presence.statusName
                 item.isVisible = true
                 statusItem = item
             }
@@ -124,12 +127,12 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
         guard presence != Presence.current else { return }
         Presence.current = presence
         applyPresence()
-        if presence == .dock { mainWindow?.show() }
+        if presence != .menuBarOnly { mainWindow?.show() }
     }
 
     @MainActor
     private func updateDockIcon(force: Bool = false) {
-        guard Presence.current == .dock else { return }
+        guard Presence.current != .menuBarOnly else { return }
         lock.lock()
         let state: DockIconState = pausedFlag ? .paused : (activeAppName != nil ? .active : .idle)
         lock.unlock()
@@ -379,7 +382,7 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
             model.recent = recent
             model.glowEnabled = hudOn
         }
-        if Presence.current == .dock {
+        if Presence.current != .menuBarOnly {
             let state: DockIconState = paused ? .paused : (actApp != nil ? .active : .idle)
             if state != dockState {
                 dockState = state
@@ -453,12 +456,13 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
         let windowItem = NSMenuItem(title: "Open MirrorUse Window…", action: #selector(showMainWindowAction), keyEquivalent: "")
         windowItem.target = self
         menu.addItem(windowItem)
-        let presenceItem = NSMenuItem(
-            title: Presence.current == .dock ? "Show in Menu Bar Instead" : "Show in Dock Instead",
-            action: #selector(switchPresence), keyEquivalent: ""
-        )
-        presenceItem.target = self
-        menu.addItem(presenceItem)
+        menu.addItem(withTitle: "Reset Floating Pill Position", action: #selector(resetPill), keyEquivalent: "").target = self
+        for mode in Presence.allCases {
+            let item = menu.addItem(withTitle: mode.title, action: #selector(switchPresence(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = mode == Presence.current ? .on : .off
+        }
 
         let styleItem = NSMenuItem(title: "Glow Style", action: nil, keyEquivalent: "")
         let styleMenu = NSMenu()
@@ -549,10 +553,11 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
     }
 
 
-    @objc private func switchPresence() {
-        MainActor.assumeIsolated {
-            setPresence(Presence.current == .dock ? .menuBar : .dock)
-        }
+    @objc private func resetPill() { MainActor.assumeIsolated { board?.reset() } }
+
+    @objc private func switchPresence(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String else { return }
+        MainActor.assumeIsolated { setPresence(.stored(raw)) }
     }
 
     @objc private func grantPermissions() {

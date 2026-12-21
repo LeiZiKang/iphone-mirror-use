@@ -84,6 +84,12 @@ public enum AccessibilityText {
     }
 
     /// Whether the app's focused element is a password field.
+    static func secureElement(_ field: AXUIElement?) -> Bool {
+        guard let field else { return false }
+        return isSecureTextField(role: attribute(field, kAXRoleAttribute) as? String,
+                                 subrole: attribute(field, kAXSubroleAttribute) as? String)
+    }
+
     public static func focusedIsSecure(pid: pid_t) -> Bool {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.5)

@@ -1,0 +1,26 @@
+name: Swift package
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject private files and local home paths
+        run: |
+          if git ls-files | grep -E '(^|/)(\.agent-memory/|build/|notes/|idea\.md$|AGENTS\.md$|GEMINI\.md$|ROADMAP|PLAN)'; then exit 1; fi
+          if git grep -IlE '/Users/[[:alnum:]_.-]{2,}/' -- . ':!.github/workflows/ci.yml'; then exit 1; fi
+      - run: swift test
+      - name: Check isolated ad hoc bundle
+        env:
+          MIRROR_USE_SIGN_ID: '-'
+        run: |
+          scripts/build-app.sh --stage-only > "$RUNNER_TEMP/stage.log"
+          app=$(tail -1 "$RUNNER_TEMP/stage.log")
+          [[ "$app" =~ ^/tmp/mirror-use\.[[:alnum:]]{8}/MirrorUse\.app$ ]] || exit 1
+          trap 'rm -rf "${app%/*}"' EXIT
+          test -x "$app/Contents/MacOS/MirrorUse"
+          plutil -lint "$app/Contents/Info.plist"
+          if plutil -extract LSUIElement raw "$app/Contents/Info.plist"; then exit 1; fi
+          codesign --verify --strict --deep "$app"

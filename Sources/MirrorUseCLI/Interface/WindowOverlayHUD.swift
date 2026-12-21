@@ -584,7 +584,7 @@ final class WindowOverlayHUD {
         self.isPaused = isPaused
 
         ensurePanel()
-        guard let panel, let mtkView, let renderer else { return }
+        guard let panel, mtkView != nil, let renderer else { return }
 
         let wasVisible = panel.isVisible && renderer.level > 0.01
         layout()

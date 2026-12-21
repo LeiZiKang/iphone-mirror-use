@@ -681,12 +681,12 @@ public final class AuditLog: @unchecked Sendable {
 
     /// Request parameters for the log: long strings shortened, so a pasted document doesn't bloat it.
     /// With `passwordField`, typed text (`text`, and `text` in batch steps) is replaced by its length.
-    public static func summarize(params: Data?, limit: Int = 500, passwordField: Bool = false) -> String? {
+    public static func summarize(params: Data?, limit: Int = 500, passwordField: Bool = false, uncertainFocus: Bool = false) -> String? {
         guard let params, !params.isEmpty else { return nil }
         guard var obj = try? JSONSerialization.jsonObject(with: params) else {
             return passwordField ? "(unreadable parameters to a password field)" : String(decoding: params.prefix(limit), as: UTF8.self)
         }
-        if passwordField { obj = redactTyping(obj) }
+        if passwordField { obj = redactTyping(obj, uncertain: uncertainFocus) }
         func shorten(_ v: Any) -> Any {
             if let s = v as? String { return s.count > limit ? String(s.prefix(limit)) + "…(\(s.count) chars)" : s }
             if let a = v as? [Any] { return a.prefix(50).map(shorten) }
@@ -699,13 +699,13 @@ public final class AuditLog: @unchecked Sendable {
 
     static func passwordNote(_ count: Int) -> String { "(typed \(count) characters into a password field)" }
 
-    private static func redactTyping(_ v: Any) -> Any {
+    private static func redactTyping(_ v: Any, uncertain: Bool) -> Any {
         if var d = v as? [String: Any] {
-            if let t = d["text"] as? String { d["text"] = passwordNote(t.count) }
-            for (k, value) in d where k != "text" { d[k] = redactTyping(value) }
+            if let t = d["text"] as? String { d["text"] = uncertain ? "(\(t.count) characters)" : passwordNote(t.count) }
+            for (k, value) in d where k != "text" { d[k] = redactTyping(value, uncertain: uncertain) }
             return d
         }
-        if let a = v as? [Any] { return a.map(redactTyping) }
+        if let a = v as? [Any] { return a.map { redactTyping($0, uncertain: uncertain) } }
         return v
     }
 

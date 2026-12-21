@@ -17,7 +17,7 @@
 - **专属暂存剪贴板与受保护原子粘贴**：Agent 通过 `mirror_clipboard` 把文本存在 MirrorUse 私有槽位里（暂存期 0 触碰 Mac 剪贴板）；粘贴时持全局剪贴板锁短暂借道，附带 `TransientType` 标记、跨语言快捷键触发 `Cmd+V`、轮询 `changeCount` 检测外部抢写（冲突自动 Undo 并重试最多 3 次），结束后完整还原你的多格式原剪贴板。短文本仍保持 100% 零剪贴板直输。
 - **多 Agent 与多窗口并行**：`LaneGate` 按窗口排队、跨 App 并行（多窗口 Mac App 支持 `--window`），Mac / iOS-on-Mac App 走纯后台 `AXPress`、`AXScroll`、防闪退 `AXValue` 输入、`mirror_menu` 与模态弹窗拦截。
 - **可扩展应用白名单与经验包**：通过 `~/.config/iphone-mirror-use/apps.json` 动态登记任意 Mac 或 Mac 上运行的 iOS App（`mirror-use app discover` / `add`），并用 `~/.config/iphone-mirror-use/packs/` 沉淀可复用的 `{{param}}` 经验配方。
-- **不可关闭的 Metal 光效与全屏急停**：被操作窗口边缘始终环绕贴合圆角的 GPU 光效（Violet、Sapphire、Frost、Mint；暂停为琥珀色），全屏幕置顶红色 Stop 按钮，只有你本人用 Touch ID 或密码才能恢复。
+- **不可关闭的 Metal 光效与浮动急停**：被操作窗口边缘始终环绕贴合圆角的 GPU 光效（Violet、Sapphire、Frost、Mint；暂停为琥珀色），单个可拖动的浮动胶囊内含红色 Stop 按钮，只有你本人用 Touch ID 或密码才能恢复。
 - **防篡改审计链**：所有操作统一在 `MirrorUse.app` 守护进程内执行（已移除 `--direct`），写入内核识别调用者的钥匙串签名 SHA-256 哈希链与 macOS 统一日志，并支持可选 root 管理员日志助手（`./scripts/build-app.sh --system`）。
 
 | 托管专属剪贴板流水线 | 看得见、查得到、一键停得住 |
@@ -129,9 +129,10 @@ mirror-use --app xcode --window MyApp menu "View > Navigators > Find"
 
 目标：让守规矩的 Agent 每一步都**看得见、停得住、查得到**。MirrorUse 不是为了拦住本就拥有终端 shell 权限、存心绕过工具的恶意程序。
 
+- **外观**：默认仅 Dock，也可同时显示 Dock 和菜单栏或仅菜单栏。拖动胶囊到任一屏幕的左右边缘即可吸附。1.8 秒后收起，悬停展开。通过外观设置或菜单栏的 **Reset Floating Pill Position** 恢复右下角位置。安全警报保留到恢复操作。
 - **急停与 Touch ID**：点击浮动红色 **Stop**（或 `mirror-use pause`）会立即拦截读屏、`status`、发现、剪贴板和所有操作，直到你用 Touch ID 或密码恢复；替换新版二进制同样会自动暂停等你确认。
 - **受保护 App 自动拒绝**：系统设置、钥匙串访问、密码 App、密码管理器、终端类、脚本编辑器、自动操作、快捷指令、活动监视器、Agent 宿主 App（Claude、Codex/ChatGPT、Antigravity、Cursor、VS Code、Windsurf）、Surge 与 MirrorUse 自身均拒绝操作且不出现在发现列表中。
-- **审计日志**：`~/Library/Application Support/MirrorUse/audit/` 下的哈希链 + 钥匙串签名按天日志文件，同步一份至 macOS 统一日志（`mirror-use audit [--tail N] [--verify]`；root 管理员副本用 `sudo mirror-use audit --admin`）。Mac 密码框（`AXSecureTextField`）只记字符数。
+- **审计日志**：`~/Library/Application Support/MirrorUse/audit/` 下的哈希链 + 钥匙串签名按天日志文件，同步一份至 macOS 统一日志（`mirror-use audit [--tail N] [--verify]`；root 管理员副本用 `sudo /Library/Application\ Support/MirrorUse/MirrorUse.app/Contents/MacOS/MirrorUse audit --admin`）。Mac 密码框（`AXSecureTextField`）只记字符数。
 
 <details>
 <summary><strong>安全保证前提与已知限制（默认安装 vs. root <code>--system</code> 安装）</strong></summary>
@@ -153,7 +154,7 @@ mirror-use --app xcode --window MyApp menu "View > Navigators > Find"
 - **iPhone 无按 App 限制**：MirrorUse 看到的是整屏视频流（含验证码短信、设置、支付 App），且无法识别 iPhone 密码框；建议关闭免密支付。
 - **宿主 App 自带权限会绕过 MirrorUse**：请只给 `MirrorUse.app` 授辅助功能和录屏权限，不要给终端或 IDE。
 - **清理旧签名副本**：macOS 按签名授权，安全更新后删除旧版 `MirrorUse.app` 副本。
-- **用户日志保留打字全文**：除 Mac 密码框外，你的用户副本可读且含输入原文。
+- **用户日志保留打字全文**：除已识别的 Mac 密码框及可能切换焦点的 Mac fill、batch、pack 请求外，你的用户副本可读且含输入原文。
 
 </details>
 
@@ -176,7 +177,7 @@ mirror-use --app xcode --window MyApp menu "View > Navigators > Find"
 | iPhone 镜像 `state=in_use` | 锁屏 iPhone，手机亮屏使用时镜像会暂停。 |
 | 暂停后 Agent 恢复不了 | 设计如此：在菜单栏或 MirrorUse 窗口用 Touch ID / 密码恢复。 |
 | `<App> is protected` | 受保护 App 不允许 Agent 操作，这一步请自己完成。 |
-| `mirror-use audit --admin` 提示 sudo | 管理员副本仅 root 可读，请运行 `sudo mirror-use audit --admin`。 |
+| `mirror-use audit --admin` 提示 sudo | 管理员副本仅 root 可读，请运行 `sudo /Library/Application\ Support/MirrorUse/MirrorUse.app/Contents/MacOS/MirrorUse audit --admin`。 |
 | Xcode Build/Run 没反应 | 加 `--foreground`（或改用 `xcodebuild`）；若有模态弹窗需先处理。 |
 | Agent 好像在跑旧代码 | 对比 `mirror-use --version` 和 `git log -1`，重跑 `./scripts/build-app.sh`。 |
 
