@@ -1,3 +1,4 @@
+import MirrorUseCore
 import AppKit
 import MetalKit
 import SwiftUI
@@ -18,7 +19,8 @@ struct GlowPreviewCanvas: NSViewRepresentable {
             renderer.snapToTargets()
             context.coordinator.renderer = renderer
         }
-        view.isPaused = false
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
         return view
     }
 
@@ -35,6 +37,8 @@ struct GlowPreviewCanvas: NSViewRepresentable {
         renderer.cornerRadius = (rect.width * 0.135).rounded()
         renderer.targetPaused = paused ? 1 : 0
         renderer.targetBusy = busy ? 1 : 0
+        renderer.snapToTargets()
+        view.needsDisplay = true
         if context.coordinator.lastRipple != rippleTrigger {
             context.coordinator.lastRipple = rippleTrigger
             renderer.ripple(at: CGPoint(x: rect.midX, y: rect.minY + rect.height * 0.35))
@@ -55,37 +59,36 @@ struct GlowPreviewCanvas: NSViewRepresentable {
     }
 }
 
-private struct GlowPreviewContainer: View {
-    @State private var paused = false
-    @State private var busy = true
-    @State private var ripple = 0
-    @State private var scan = 0
+@MainActor
+enum Samples {
+    static func pill(_ state: Island.State, multi: Bool = false) -> BoardView {
+        let date = Date()
+        let rows = [
+            ActivityBoard.Row(id: 1, app: "Notes", action: "type", detail: "Hello", caller: "Agent A", started: date),
+            ActivityBoard.Row(id: 2, app: "Safari", action: "click", detail: "Search", caller: "Agent B", started: date)
+        ]
+        return BoardView(state: state, rows: multi ? rows : [rows[1]],
+                         alert: state == .alert ? "Audit log integrity check failed. Review the log before resuming." : nil,
+                         hover: multi)
+    }
 
-    var body: some View {
-        ZStack {
-            Color(red: 0.07, green: 0.08, blue: 0.10)
-            RoundedRectangle(cornerRadius: 48, style: .continuous)
-                .fill(LinearGradient(
-                    colors: [Color(red: 0.12, green: 0.13, blue: 0.17), Color(red: 0.05, green: 0.05, blue: 0.07)],
-                    startPoint: .top, endPoint: .bottom
-                ))
-                .padding(EdgeInsets(top: 64, leading: 44, bottom: 44, trailing: 44))
-            GlowPreviewCanvas(paused: paused, busy: busy, rippleTrigger: ripple, scanTrigger: scan)
-            VStack {
-                Spacer()
-                HStack(spacing: 8) {
-                    Button("Tap") { ripple += 1 }
-                    Button("Read") { scan += 1 }
-                    Button(busy ? "Idle" : "Busy") { busy.toggle() }
-                    Button(paused ? "Resume" : "Pause") { paused.toggle() }
-                }
-                .padding(.bottom, 80)
-            }
-        }
-        .frame(width: 440, height: 820)
+    static var window: MainView {
+        let model = MirrorUseModel()
+        model.presence = .dockAndMenuBar
+        model.granted = [.accessibility: true, .screenRecording: true]
+        return MainView(model: model, actions: .init(togglePause: {}, setPresence: { _ in },
+                                                    setTheme: { _ in }, restart: {}, openPacks: {}, quit: {}))
     }
 }
 
-#Preview("MirrorUse activity glow") {
-    GlowPreviewContainer()
+#Preview("Compact") { Samples.pill(.compact) }
+#Preview("Expanded") { Samples.pill(.expanded) }
+#Preview("Multiple lanes") { Samples.pill(.expanded, multi: true) }
+#Preview("Paused") { Samples.pill(.paused) }
+#Preview("Done") { Samples.pill(.done) }
+#Preview("Security alert") { Samples.pill(.alert) }
+#Preview("Appearance") { Samples.window }
+#Preview("Activity glow") {
+    GlowPreviewCanvas(paused: false, busy: true, rippleTrigger: 0, scanTrigger: 0)
+        .frame(width: 440, height: 820)
 }

@@ -41,14 +41,22 @@ public final class MirrorEngine: @unchecked Sendable {
     /// The request types into a Mac password field: the glow and the log show only the length.
     @TaskLocal static var passwordInput = false
 
-    /// Whether a typing request goes into a password field, as far as Accessibility can tell: the target Mac
-    /// app's focused element is one, or the request targets an `@ref` the last snapshot read as `password`.
-    /// iPhone Mirroring can't tell (it's a video of the phone), so this is always false there.
+    static func macFillDetail(_ text: String, focusedSecure: Bool, targetSecure: Bool) -> String {
+        focusedSecure || targetSecure ? AuditLog.passwordNote(text.count) : "\(text.count) characters"
+    }
+
+    static func changesFocus(_ method: String) -> Bool {
+        ["fill", "batch", "pack_run"].contains(method)
+    }
+
     func typesIntoPasswordField(_ req: DaemonRequest) -> Bool {
         guard ["type", "fill", "batch", "pack_run", "clipboard"].contains(req.method), let p = req.paramsJSON,
               let obj = try? JSONSerialization.jsonObject(with: p) as? [String: Any] else { return false }
         let (appPart, _) = WindowLocator.splitWindowSelector(obj["app"] as? String)
-        guard let target = try? AppRegistry.resolve(appPart), target.kind != .iphoneMirroring,
+        // Write-ahead logs cannot know which field a later click will select.
+        guard let target = try? AppRegistry.resolve(appPart) else { return true }
+        if target.kind != .iphoneMirroring && Self.changesFocus(req.method) { return true }
+        guard target.kind != .iphoneMirroring,
               let app = WindowLocator.runningApplication(for: target) else { return false }
         if AccessibilityText.focusedIsSecure(pid: app.processIdentifier) { return true }
         var refs: [String] = []
@@ -182,7 +190,7 @@ public final class MirrorEngine: @unchecked Sendable {
     private func captureBefore(_ win: MirrorWindowInfo) async -> FrameDiff.Fingerprint? {
         if isMacApp(win) {
             let sig = Self.axSignature(win)
-            stateLock.lock(); axSignatures[win.windowID] = sig; stateLock.unlock()
+            stateLock.withLock { axSignatures[win.windowID] = sig }
         }
         return try? await ScreenCapturer.captureFingerprint(window: win)
     }
@@ -750,7 +758,8 @@ public final class MirrorEngine: @unchecked Sendable {
             x: resolved.normalized ? resolved.x * win.frame.width : resolved.x,
             y: resolved.normalized ? resolved.y * win.frame.height : resolved.y
         )
-        emitActivity(window: win, action: "fill", detail: Self.typedDetail(request.text), clickPoint: localPt, phase: "start")
+        var fillDetail = target.kind == .iphoneMirroring ? Self.typedDetail(request.text) : "\(request.text.count) characters"
+        emitActivity(window: win, action: "fill", detail: fillDetail, clickPoint: localPt, phase: "start")
 
         let typeRequest = TypeRequest(
             app: request.app, text: request.text, pressEnter: request.pressEnter,
@@ -784,6 +793,9 @@ public final class MirrorEngine: @unchecked Sendable {
                     deliveryMethod: "AX"
                 )
             }
+            fillDetail = Self.macFillDetail(request.text,
+                                            focusedSecure: AccessibilityText.focusedIsSecure(pid: win.pid),
+                                            targetSecure: AccessibilityText.secureElement(field))
             typeReceipt = usePaste
                 ? try BackgroundInput.pasteText(window: win, target: target, request: typeRequest, element: field, pasteboard: pasteboard)
                 : try BackgroundInput.typeTextViaAccessibility(window: win, element: field, request: typeRequest)
@@ -804,7 +816,7 @@ public final class MirrorEngine: @unchecked Sendable {
             appParam: request.app, receipt: base, startedAtNs: t0, window: win, beforeFP: beforeFP,
             waitAfterMs: request.waitAfterMs, settle: request.settle, observe: request.observe, screenshotOptions: request.screenshotOptions
         )
-        emitActivity(window: win, action: "fill", detail: Self.typedDetail(request.text), phase: "finish", elapsedMs: finalReceipt.elapsedMs)
+        emitActivity(window: win, action: "fill", detail: fillDetail, phase: "finish", elapsedMs: finalReceipt.elapsedMs)
         return target.kind == .iphoneMirroring ? checkTypedTextVisible(request.text, in: finalReceipt, usedPaste: usePaste) : finalReceipt
     }
 
@@ -858,8 +870,10 @@ public final class MirrorEngine: @unchecked Sendable {
         let t0 = DispatchTime.now().uptimeNanoseconds
         let (target, win) = try resolveTarget(request.app)
         let usePaste = Self.shouldUseManagedPaste(target: target, text: request.text, mode: request.inputMode)
+        let secure = target.kind != .iphoneMirroring && AccessibilityText.focusedIsSecure(pid: win.pid)
+        let detail = secure ? AuditLog.passwordNote(request.text.count) : Self.typedDetail(request.text)
         let activityKind = usePaste ? "paste" : "type"
-        emitActivity(window: win, action: activityKind, detail: Self.typedDetail(request.text), phase: "start")
+        emitActivity(window: win, action: activityKind, detail: detail, phase: "start")
         let beforeFP: FrameDiff.Fingerprint? = request.settle ? (await captureBefore(win)) : nil
         let receipt: ActionReceipt
         if usePaste {
@@ -873,7 +887,7 @@ public final class MirrorEngine: @unchecked Sendable {
             appParam: request.app, receipt: receipt, startedAtNs: t0, window: win, beforeFP: beforeFP,
             waitAfterMs: request.waitAfterMs, settle: request.settle, observe: request.observe, screenshotOptions: request.screenshotOptions
         )
-        emitActivity(window: win, action: activityKind, detail: Self.typedDetail(request.text), phase: "finish", elapsedMs: finalReceipt.elapsedMs)
+        emitActivity(window: win, action: activityKind, detail: detail, phase: "finish", elapsedMs: finalReceipt.elapsedMs)
         if target.kind == .iphoneMirroring, finalReceipt.snapshot == nil {
             if let snap = try? await snapshot(SnapshotOptions(app: request.app, fast: false, withScreenshot: false)),
                !Self.isTypedTextVisible(request.text, in: snap.nodes) {
@@ -1174,7 +1188,7 @@ public final class MirrorEngine: @unchecked Sendable {
 
         var changed = false
         if request.settleAfter, let fp = beforeFP {
-            stateLock.lock(); let axBefore = axSignatures.removeValue(forKey: win.windowID); stateLock.unlock()
+            let axBefore = stateLock.withLock { axSignatures.removeValue(forKey: win.windowID) }
             if let axBefore {
                 changed = await waitUntilSettledMacApp(window: win, before: axBefore, baseline: fp, timeoutMs: 2_200)
             } else {
@@ -1322,7 +1336,7 @@ public final class MirrorEngine: @unchecked Sendable {
         var warning = receipt.warning
         var changed = false
         if settle, let fp = beforeFP {
-            stateLock.lock(); let axBefore = axSignatures.removeValue(forKey: window.windowID); stateLock.unlock()
+            let axBefore = stateLock.withLock { axSignatures.removeValue(forKey: window.windowID) }
             if let axBefore {
                 changed = await waitUntilSettledMacApp(window: window, before: axBefore, baseline: fp, timeoutMs: 2_500)
             } else {
@@ -1368,7 +1382,7 @@ public final class MirrorEngine: @unchecked Sendable {
             do {
                 try audit.write(AuditEntry(
                     seq: 0, time: "", event: "request", prev: "", requestId: req.id, method: req.method, app: app,
-                    params: AuditLog.summarize(params: req.paramsJSON, passwordField: password), caller: caller,
+                    params: AuditLog.summarize(params: req.paramsJSON, passwordField: password, uncertainFocus: Self.changesFocus(req.method)), caller: caller,
                     daemonPid: getpid(), daemonBuild: MirrorUseVersion.build
                 ))
             } catch {

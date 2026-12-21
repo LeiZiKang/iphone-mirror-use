@@ -570,7 +570,8 @@ final class SecurityTests: XCTestCase {
         defer { chmod(dir.path, 0o700); try? FileManager.default.removeItem(at: dir) }
         chmod(dir.path, 0o000)
         XCTAssertThrowsError(try AuditHelper.readAdminLog(tail: 5, directory: dir, keyDirectory: dir)) { error in
-            XCTAssertTrue("\(error)".contains("sudo mirror-use audit --admin"), "\(error)")
+            guard case MirrorUseError.permissionDenied(let message) = error else { return XCTFail("\(error)") }
+            XCTAssertTrue(message.contains("sudo /Library/Application\\ Support/MirrorUse/MirrorUse.app/Contents/MacOS/MirrorUse audit --admin"), "\(error)")
         }
         chmod(dir.path, 0o700)
         // Readable (as root would be): verifies and returns entries without writing anything.

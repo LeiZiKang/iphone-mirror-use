@@ -1,10 +1,10 @@
 {
-  "generatedAt": "2026-12-10",
+  "generatedAt": "2026-12-21",
   "startDate": "2026-12-01",
-  "latestDate": "2026-12-10",
-  "totalCommits": 21,
-  "activeDays": 3,
-  "windowDays": 14,
+  "latestDate": "2026-12-21",
+  "totalCommits": 26,
+  "activeDays": 4,
+  "windowDays": 21,
   "days": [
     {
       "date": "2026-12-01",
@@ -55,28 +55,64 @@
     },
     {
       "date": "2026-12-10",
-      "commits": 3,
-      "cumulative": 21
+      "commits": 4,
+      "cumulative": 22
     },
     {
       "date": "2026-12-11",
       "commits": 0,
-      "cumulative": 21
+      "cumulative": 22
     },
     {
       "date": "2026-12-12",
       "commits": 0,
-      "cumulative": 21
+      "cumulative": 22
     },
     {
       "date": "2026-12-13",
       "commits": 0,
-      "cumulative": 21
+      "cumulative": 22
     },
     {
       "date": "2026-12-14",
       "commits": 0,
-      "cumulative": 21
+      "cumulative": 22
+    },
+    {
+      "date": "2026-12-15",
+      "commits": 0,
+      "cumulative": 22
+    },
+    {
+      "date": "2026-12-16",
+      "commits": 0,
+      "cumulative": 22
+    },
+    {
+      "date": "2026-12-17",
+      "commits": 0,
+      "cumulative": 22
+    },
+    {
+      "date": "2026-12-18",
+      "commits": 0,
+      "cumulative": 22
+    },
+    {
+      "date": "2026-12-19",
+      "commits": 0,
+      "cumulative": 22
+    },
+    {
+      "date": "2026-12-20",
+      "commits": 0,
+      "cumulative": 22
+    },
+    {
+      "date": "2026-12-21",
+      "commits": 4,
+      "cumulative": 26,
+      "milestone": "v0.3.0"
     }
   ]
 }

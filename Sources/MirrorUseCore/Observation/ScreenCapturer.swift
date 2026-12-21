@@ -434,7 +434,7 @@ public enum ScreenCapturer {
                 let px = (Double(lx) - originX) * sx
                 let label = "\(lx)" as NSString
                 let sz = label.size(withAttributes: attrs)
-                let bg = NSRect(x: px + 2, y: Double(h) - sz.height - 4, width: sz.width + 4, height: sz.height + 2)
+                let bg = NSRect(x: px + 2, y: CGFloat(h) - sz.height - 4, width: sz.width + 4, height: sz.height + 2)
                 NSColor(calibratedRed: 0, green: 0, blue: 0, alpha: 0.65).setFill()
                 bg.fill()
                 label.draw(at: NSPoint(x: bg.minX + 2, y: bg.minY + 1), withAttributes: attrs)
@@ -448,7 +448,7 @@ public enum ScreenCapturer {
                 let py = Double(h) - (Double(ly) - originY) * sy
                 let label = "\(ly)" as NSString
                 let sz = label.size(withAttributes: attrs)
-                let bg = NSRect(x: 3, y: py - sz.height - 2, width: sz.width + 4, height: sz.height + 2)
+                let bg = NSRect(x: 3, y: CGFloat(py) - sz.height - 2, width: sz.width + 4, height: sz.height + 2)
                 NSColor(calibratedRed: 0, green: 0, blue: 0, alpha: 0.65).setFill()
                 bg.fill()
                 label.draw(at: NSPoint(x: bg.minX + 2, y: bg.minY + 1), withAttributes: attrs)

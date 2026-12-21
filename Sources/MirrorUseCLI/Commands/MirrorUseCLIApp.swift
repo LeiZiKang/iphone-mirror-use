@@ -105,7 +105,7 @@ struct MirrorUseCLIApp {
         // (never inside `MainActor.run`, which would deadlock Swift concurrency / DispatchQueue.main!).
         if cmd == "daemon" {
             let app = NSApplication.shared
-            app.setActivationPolicy(.accessory) // start quiet; the Dock/menu bar choice is applied in start()
+            app.setActivationPolicy(Presence.current == .menuBarOnly ? .accessory : .regular)
 
             let ui = DaemonUIController(socketPath: socketPath)
             app.delegate = ui
@@ -249,6 +249,7 @@ struct MirrorUseCLIApp {
             if let i = args.firstIndex(of: "--tail"), i + 1 < args.count, let n = Int(args[i + 1]) { tail = n }
             if args.contains("--admin") {
                 // Read straight from the root-only files (no daemon involved): needs sudo.
+                try AuditHelper.requireTrustedReader(uid: geteuid(), trusted: InstallTrust.evaluateCurrent().trusted)
                 let out = try AuditHelper.readAdminLog(tail: tail)
                 printPrettyData(try JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes]))
                 return
@@ -846,7 +847,7 @@ struct MirrorUseCLIApp {
           mirror-use pause | hud                        Stop all agents (only the person resumes) or inspect the glow state
           mirror-use audit [--tail N] [--verify]        Check the audit log and show its last entries (--verify re-reads
                                                         every file instead of trusting finished days' checkpoints)
-          sudo mirror-use audit --admin [--tail N]      Read the admin (root-only) copy
+          sudo /Library/Application\\ Support/MirrorUse/MirrorUse.app/Contents/MacOS/MirrorUse audit --admin [--tail N]      Read the admin (root-only) copy
                                                         (doctor also shows the install location and signing)
           mirror-use daemon-start | daemon-stop         Manage persistent MirrorUse.app background daemon
           mirror-use window                             Open the MirrorUse window (status, permissions, settings)

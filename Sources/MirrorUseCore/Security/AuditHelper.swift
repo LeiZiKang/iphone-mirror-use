@@ -10,7 +10,7 @@ import ServiceManagement
     func append(_ entry: Data, reply: @escaping (Bool, String?) -> Void)
     /// Verifies the root-owned log and returns `{ok, entries, lastSeq, problems, directory, paused,
     /// lastSourceSeq, signing}` as JSON. Entries themselves are never returned: the admin log is readable by
-    /// root only (`sudo mirror-use audit --admin`). `full` re-reads every file instead of using checkpoints.
+    /// root only (`sudo /Library/Application\\ Support/MirrorUse/MirrorUse.app/Contents/MacOS/MirrorUse audit --admin`). `full` re-reads every file instead of using checkpoints.
     func report(full: Bool, reply: @escaping (Data) -> Void)
 }
 
@@ -122,7 +122,13 @@ public enum AuditHelper {
         }
     }
 
-    // MARK: - Reading the admin log (`sudo mirror-use audit --admin`)
+    public static func requireTrustedReader(uid: uid_t, trusted: @autoclosure () -> Bool) throws {
+        if uid == 0 && !trusted() {
+            throw MirrorUseError.permissionDenied("Untrusted installation. Use the system install: sudo /Library/Application\\ Support/MirrorUse/MirrorUse.app/Contents/MacOS/MirrorUse audit --admin")
+        }
+    }
+
+    // MARK: - Reading the admin log (`sudo /Library/Application\\ Support/MirrorUse/MirrorUse.app/Contents/MacOS/MirrorUse audit --admin`)
 
     /// Verifies the admin log in full and returns it with its last `tail` entries, reading the files directly
     /// without changing anything. Only root can read them; anyone else gets an error saying to use sudo.
@@ -134,7 +140,7 @@ public enum AuditHelper {
         guard FileManager.default.isReadableFile(atPath: directory.path),
               (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) != nil else {
             throw MirrorUseError.permissionDenied(
-                "The admin audit log is readable by root only, because it holds the full text agents typed. Run: sudo mirror-use audit --admin"
+                "The admin audit log is readable by root only, because it holds the full text agents typed. Run: sudo /Library/Application\\ Support/MirrorUse/MirrorUse.app/Contents/MacOS/MirrorUse audit --admin"
             )
         }
         let log = AuditLog(directory: directory, keyStore: FileAuditKeyStore(directory: keyDirectory),
@@ -237,7 +243,7 @@ public enum AuditHelper {
             var out: [String: Any] = [
                 "ok": r.ok, "entries": r.entries, "lastSeq": r.lastSeq, "problems": r.problems,
                 "directory": r.directory, "paused": r.paused, "signing": signing.summary,
-                "fullCheck": full, "readableBy": "root only (sudo mirror-use audit --admin)",
+                "fullCheck": full, "readableBy": "root only (sudo /Library/Application\\ Support/MirrorUse/MirrorUse.app/Contents/MacOS/MirrorUse audit --admin)",
             ]
             if let s = r.lastSourceSeq { out["lastSourceSeq"] = s }
             reply((try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data())

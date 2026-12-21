@@ -5,19 +5,12 @@ import SwiftUI
 
 // MARK: - Where the app shows itself
 
-/// MirrorUse lives either in the Dock (default) or in the menu bar, never both.
-enum Presence: String, CaseIterable, Identifiable {
-    case dock
-    case menuBar
-
-    var id: String { rawValue }
-    var title: String { self == .dock ? "Dock" : "Menu Bar" }
-
+extension Presence {
     private static let key = "presence"
     private static let defaults = UserDefaults(suiteName: "group.io.github.leizikang.iphonemirroruse")
 
     static var current: Presence {
-        get { Presence(rawValue: defaults?.string(forKey: key) ?? "") ?? .dock }
+        get { stored(defaults?.string(forKey: key) ?? "") }
         set { defaults?.set(newValue.rawValue, forKey: key) }
     }
 }
@@ -94,6 +87,7 @@ final class MirrorUseModel: ObservableObject {
 /// What the window's buttons do; implemented by `DaemonUIController`.
 @MainActor
 struct MirrorUseActions {
+    var resetPosition: () -> Void = {}
     var togglePause: () -> Void
     var setPresence: (Presence) -> Void
     var setTheme: (String) -> Void
@@ -203,15 +197,16 @@ struct MainView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Appearance").font(.title3.weight(.semibold))
             HStack {
-                Text("Show MirrorUse in")
+                Text("Show in")
                 Spacer()
                 Picker("", selection: Binding(get: { model.presence }, set: { actions.setPresence($0) })) {
                     ForEach(Presence.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 200)
+                .frame(width: 350)
             }
-            if model.presence == .menuBar {
+            Button("Reset Floating Pill Position", action: actions.resetPosition)
+            if model.presence != .dockOnly {
                 Text("macOS hides menu bar icons that don't fit (common with many icons or a notch). If you can't see MirrorUse there, switch back to Dock.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

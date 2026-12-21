@@ -11,3 +11,9 @@ dist/
 
 # Private agent handoff notes, test plans and product notes. Never publish.
 .agent-memory/
+idea.md
+AGENTS.md
+GEMINI.md
+ROADMAP*
+PLAN*
+notes/
