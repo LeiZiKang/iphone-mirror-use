@@ -361,7 +361,7 @@
             <span><strong>~350 ms</strong> <span data-i18n="stat_ocr">Apple Vision OCR</span></span>
             <span><strong>0</strong> <span data-i18n="stat_focus">focus / cursor steals</span></span>
             <span><strong>19</strong> <span data-i18n="stat_tools">MCP tools + CLI</span></span>
-            <span><strong>63/63</strong> <span data-i18n="stat_tests">unit tests passing</span></span>
+            <span><strong>69/69</strong> <span data-i18n="stat_tests">unit tests passing</span></span>
           </div>
         </div>
 
@@ -564,13 +564,14 @@
         <div class="release-list">
           <article class="release">
             <div class="release-head">
-              <span class="release-ver">Unreleased · 603f1ab</span>
-              <span class="release-date">2026-12-10</span>
+              <span class="release-ver">v0.3.0</span>
+              <span class="release-date">2026-12-21</span>
             </div>
             <ul>
+              <li data-i18n="cl_030">Drag the Dynamic Island Stop pill to either screen edge. Choose Dock, menu bar or both. Mac fill and batch input is redacted before focus changes. Root audit reads require a trusted installation. GitHub Actions tests and packages the app.</li>
               <li data-i18n="cl_u1"><strong>Managed Staging Clipboard &amp; Guarded Atomic Paste:</strong> Added <code>mirror_clipboard</code> (MCP tool #19) and <code>mirror-use clipboard</code> CLI with private memory slots, global pasteboard lock, multi-type snapshot/restore, transient clipboard-manager markers, locale-independent shortcut Paste/Undo, and <code>changeCount</code> conflict detection with Undo + retry.</li>
               <li data-i18n="cl_u2"><strong>Smart iPhone Mirroring Routing:</strong> <code>fill</code> / <code>type</code> / <code>batch</code> now accept <code>inputMode</code> (<code>auto</code> | <code>keys</code> | <code>paste</code>); <code>auto</code> keeps short text zero-clipboard and routes long, mixed, or multiline iPhone text through guarded paste.</li>
-              <li data-i18n="cl_u3"><strong>OCR &amp; Security Parity:</strong> Added scrolled-tail OCR visibility matching, paused-state blocking and password redaction for <code>clipboard</code>, plus 10 new unit tests (63/63 passing).</li>
+              <li data-i18n="cl_u3"><strong>OCR &amp; Security Parity:</strong> Added scrolled-tail OCR visibility matching, paused-state blocking and password redaction for <code>clipboard</code>, plus 10 new unit tests (69/69 passing).</li>
             </ul>
           </article>
 
@@ -644,9 +645,10 @@
         s2_t: "Hash-Chained Audit Log & Protected Apps", s2_d: "Every request records kernel-resolved caller identity (agent, model, effort, session) in a Keychain-signed chain, with an optional root-owned SMAppService helper (--system). System Settings, Keychain, password managers, terminals, and MirrorUse itself are refused.",
         cl_label: "Changelog", cl_title: "Recent releases and verified milestones", cl_desc: "Tracked in Keep a Changelog format inside the repository.",
         cadence_title: "Update Cadence", cadence_hint: "Hover any bar for daily commits",
+        cl_030: "Drag the Dynamic Island Stop pill to either screen edge. Choose Dock, menu bar or both. Mac fill and batch input is redacted before focus changes. Root audit reads require a trusted installation. GitHub Actions tests and packages the app.",
         cl_u1: "<strong>Managed Staging Clipboard &amp; Guarded Atomic Paste:</strong> Added <code>mirror_clipboard</code> (MCP tool #19) and <code>mirror-use clipboard</code> CLI with private memory slots, global pasteboard lock, multi-type snapshot/restore, transient clipboard-manager markers, locale-independent shortcut Paste/Undo, and <code>changeCount</code> conflict detection with Undo + retry.",
         cl_u2: "<strong>Smart iPhone Mirroring Routing:</strong> <code>fill</code> / <code>type</code> / <code>batch</code> now accept <code>inputMode</code> (<code>auto</code> | <code>keys</code> | <code>paste</code>); <code>auto</code> keeps short text zero-clipboard and routes long, mixed, or multiline iPhone text through guarded paste.",
-        cl_u3: "<strong>OCR &amp; Security Parity:</strong> Added scrolled-tail OCR visibility matching, paused-state blocking and password redaction for <code>clipboard</code>, plus 10 new unit tests (63/63 passing).",
+        cl_u3: "<strong>OCR &amp; Security Parity:</strong> Added scrolled-tail OCR visibility matching, paused-state blocking and password redaction for <code>clipboard</code>, plus 10 new unit tests (69/69 passing).",
         cl_2_1: "<strong>Security &amp; Audit Architecture:</strong> Daemon-only execution, unhideable Metal window glow, floating Stop button, Touch ID resume, Keychain-signed hash-chained audit logs, daily checkpoints, unified-log wipe check, protected apps guard, and optional root-owned admin helper (<code>--system</code>).",
         cl_2_2: "<strong>Multi-Agent &amp; Multi-Window Mac Apps:</strong> Per-window <code>LaneGate</code> concurrency, <code>--window</code> selector, Accessibility snapshots with code editor line numbers, <code>mirror_menu</code>, modal dialog detection, and <code>--foreground</code> brief activation.",
         cl_2_3: "<strong>Extensible App Registry &amp; Crash-Safe Typing:</strong> Dynamic <code>apps.json</code> allowlist, pure-background <code>AXScroll</code> / <code>AXPress</code>, and Accessibility <code>AXValue</code> typing for iOS-on-Mac apps.",
@@ -682,9 +684,10 @@
         s2_t: "防篡改审计链与受保护 App 拒绝", s2_d: "每次请求由内核识别调用方（Agent、模型、effort、会话），写入钥匙串签名哈希链，并支持可选 root 守护助手（--system）。系统设置、钥匙串、密码管理器、终端和 MirrorUse 自身默认拒绝操作。",
         cl_label: "更新日志", cl_title: "近期发布与已验证里程碑", cl_desc: "遵循 Keep a Changelog 格式，与仓库内 CHANGELOG.md 同步维护。",
         cadence_title: "更新频率", cadence_hint: "悬停柱状图查看每日提交详情",
+        cl_030: "将灵动岛急停胶囊拖到屏幕任一侧。可选 Dock、菜单栏或同时显示。Mac 填写和批量操作在焦点切换前脱敏。管理员审计读取要求可信安装。GitHub Actions 自动测试和打包。",
         cl_u1: "<strong>专属暂存剪贴板与受保护原子粘贴：</strong>新增 <code>mirror_clipboard</code>（第 19 个 MCP 工具）与 <code>mirror-use clipboard</code> CLI，支持私有内存槽位、全局剪贴板锁、多格式快照还原、TransientType 标记、跨语言快捷键粘贴/撤销及 <code>changeCount</code> 外部抢写检测与自动撤销重试。",
         cl_u2: "<strong>iPhone Mirroring 智能分流：</strong><code>fill</code> / <code>type</code> / <code>batch</code> 支持 <code>inputMode</code>（<code>auto</code> | <code>keys</code> | <code>paste</code>）；<code>auto</code> 下短文本继续 0 剪贴板直输，长中文/混排/多行自动切托管粘贴。",
-        cl_u3: "<strong>OCR 与安全一致：</strong>补齐长文本单行滚动尾部 OCR 校验，将 <code>clipboard</code> 纳入暂停拒绝与密码框脱敏，新增 10 项单测（63/63 通过）。",
+        cl_u3: "<strong>OCR 与安全一致：</strong>补齐长文本单行滚动尾部 OCR 校验，将 <code>clipboard</code> 纳入暂停拒绝与密码框脱敏，新增 10 项单测（69/69 通过）。",
         cl_2_1: "<strong>安全与审计体系：</strong>改为纯 App 守护进程执行、不可关闭 Metal 光效、全屏置顶 Stop、Touch ID 恢复、钥匙串签名哈希链审计日志、按天检查点、统一日志擦除检测、受保护 App 名单与可选 root 管理员日志助手（<code>--system</code>）。",
         cl_2_2: "<strong>多 Agent 并行与多窗口 Mac App：</strong>按窗口 <code>LaneGate</code> 并发排队、<code>--window</code> 目标选择、带代码行号的辅助功能读屏、<code>mirror_menu</code>、模态弹窗拦截与 <code>--foreground</code> 短暂前台模式。",
         cl_2_3: "<strong>可扩展应用注册表与防闪退输入：</strong>支持动态 <code>apps.json</code> 白名单、纯后台 <code>AXScroll</code> / <code>AXPress</code> 及 Mac 上 iOS App 的 Accessibility <code>AXValue</code> 输入。",
@@ -706,7 +709,7 @@
 mirror-use snapshot
 
 # Tap + clear + auto-routed input + settle + fresh snapshot
-mirror-use fill --target @3 --text "你好，新版本 v0.2.0 已准备好发布！" --enter --settle --observe snapshot
+mirror-use fill --target @3 --text "你好，新版本 v0.3.0 已准备好发布！" --enter --settle --observe snapshot
 
 # Multi-window Mac app (e.g. Xcode)
 mirror-use --app xcode --window MyApp menu "Product > Build"`,
@@ -800,10 +803,10 @@ mirror-use clipboard paste --slot release --target @3 --settle --observe snapsho
         refs.forEach(r => r.style.display = "inline-block");
         input.classList.add("active");
         cap.textContent = "iPhone Mirroring · Pasted · 318 ms";
-        inputText.textContent = "新版本 v0.2.0 已通过 63/63 测试，随时可发版！";
+        inputText.textContent = "新版本 v0.3.0 已通过 69/69 测试，随时可发版！";
         pbStrip.textContent = "Mac Clipboard: restored";
         log.innerHTML =
-          `<span class="log-k">$ mirror_fill(target: "@3", text: "新版本 v0.2.0 已通过 63/63 测试，随时可发版！")</span>\n` +
+          `<span class="log-k">$ mirror_fill(target: "@3", text: "新版本 v0.3.0 已通过 69/69 测试，随时可发版！")</span>\n` +
           `<span class="log-dim">auto -> mixed/long CJK detected -> managedPaste</span>\n` +
           `1. snapshot Mac clipboard (PNG + text)\n` +
           `2. write TransientType + AXMenuBar Cmd+V\n` +
