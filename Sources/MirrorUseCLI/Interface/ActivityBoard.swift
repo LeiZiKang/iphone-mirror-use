@@ -23,9 +23,11 @@ final class ActivityBoard {
     private var timer: Task<Void, Never>?
     private let defaults = UserDefaults(suiteName: "group.io.github.leizikang.iphonemirroruse")
     private let onStop: () -> Void
+    private let onOpenSettings: () -> Void
     private var screenObserver: NSObjectProtocol?
 
-    init(onStop: @escaping () -> Void) {
+    init(onStop: @escaping () -> Void, onOpenSettings: @escaping () -> Void) {
+        self.onOpenSettings = onOpenSettings
         self.onStop = onStop
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
@@ -95,7 +97,7 @@ final class ActivityBoard {
             hovering = false
             return
         case .done: deadline = 1.2
-        case .paused: deadline = 4
+        case .paused: deadline = hovering ? nil : 4
         case .expanded: deadline = hovering ? nil : 1.8
         default: deadline = nil
         }
@@ -107,6 +109,7 @@ final class ActivityBoard {
         }
         let fresh = panel == nil
         if fresh { panel = makePanel() }
+        panel?.active = state == .expanded || state == .compact
         let view = BoardView(state: state, rows: rows, alert: alert, notice: notice,
                              hover: hovering, live: true, onStop: onStop) { [weak self] inside in
             guard let self, self.hovering != inside else { return }
@@ -166,42 +169,53 @@ final class ActivityBoard {
         p.isReleasedWhenClosed = false
         p.animationBehavior = .none
         p.sharingType = .none
+        p.onStop = onStop
+        p.onOpenSettings = onOpenSettings
         p.snap = { [weak self] in self?.snap($0) }
         return p
     }
 }
 
-/// Never becomes key or main, so clicking it leaves your app focused.
-private final class BoardPanel: NSPanel {
+final class BoardPanel: NSPanel {
     var snap: ((CGPoint) -> Void)?
-    private var start: CGPoint?
+    weak var stopAnchor: NSView?
+    var active = false
+    var onStop: () -> Void = {}
+    var onOpenSettings: () -> Void = {}
+    private var start = CGPoint.zero
+    private var press: Island.Press?
     private var origin = CGPoint.zero
-    private(set) var dragging = false
+    var dragging: Bool { press?.dragging == true }
 
+    // Own the whole mouse sequence so SwiftUI cannot fire a second action.
     override func sendEvent(_ event: NSEvent) {
-        let point = NSEvent.mouseLocation
         switch event.type {
         case .leftMouseDown:
-            start = point
+            start = convertPoint(toScreen: event.locationInWindow)
             origin = frame.origin
-        case .leftMouseDragged:
-            if let start {
-                let dx = point.x - start.x, dy = point.y - start.y
-                if dragging || hypot(dx, dy) > 4 {
-                    dragging = true
-                    setFrameOrigin(CGPoint(x: origin.x + dx, y: origin.y + dy))
-                }
+            let hit = active && stopAnchor.map { anchor in
+                guard anchor.window === self else { return false }
+                let radius = anchor.bounds.height / 2
+                return NSBezierPath(roundedRect: anchor.bounds, xRadius: radius, yRadius: radius)
+                    .contains(anchor.convert(event.locationInWindow, from: nil))
+            } == true
+            press = Island.Press(onStopButton: hit)
+        case .leftMouseDragged, .leftMouseUp:
+            guard var current = press else { return }
+            let point = convertPoint(toScreen: event.locationInWindow)
+            let dx = point.x - start.x, dy = point.y - start.y
+            current.move(dx: dx, dy: dy)
+            press = current
+            if current.dragging {
+                setFrameOrigin(CGPoint(x: origin.x + dx, y: origin.y + dy))
             }
-        case .leftMouseUp:
-            start = nil
-            if dragging {
-                dragging = false
-                snap?(CGPoint(x: frame.midX, y: frame.midY))
-                return
+            if event.type == .leftMouseUp {
+                press = nil
+                if current.dragging { snap?(CGPoint(x: frame.midX, y: frame.midY)) }
+                current.finish(onStop: onStop, onOpenSettings: onOpenSettings)
             }
-        default: break
+        default: super.sendEvent(event)
         }
-        super.sendEvent(event)
     }
 
     override var canBecomeKey: Bool { false }

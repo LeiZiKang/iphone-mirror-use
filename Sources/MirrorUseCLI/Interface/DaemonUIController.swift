@@ -63,7 +63,8 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
             openPacks: { [weak self] in self?.openPacksFolder() },
             quit: { [weak self] in self?.quitDaemon() }
         ))
-        board = ActivityBoard(onStop: { [weak self] in self?.stopAll() })
+        board = ActivityBoard(onStop: { [weak self] in self?.stopAll() },
+                              onOpenSettings: { [weak self] in self?.mainWindow?.show(activate: true) })
         installMainMenu()
         applyPresence()
         refreshStatusButton()
@@ -106,8 +107,9 @@ final class DaemonUIController: NSObject, ActivitySink, NSMenuDelegate, NSApplic
             NSApp.setActivationPolicy(.regular)
             updateDockIcon(force: true)
         case .menuBarOnly, .dockAndMenuBar:
-            NSApp.setActivationPolicy(presence == .menuBarOnly ? .accessory : .regular)
-            if presence == .menuBarOnly { NSApp.applicationIconImage = nil }
+            let accessory = presence == .menuBarOnly && mainWindow?.isVisible != true
+            NSApp.setActivationPolicy(accessory ? .accessory : .regular)
+            if accessory { NSApp.applicationIconImage = nil }
             else { updateDockIcon(force: true) }
             if statusItem == nil {
                 let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)

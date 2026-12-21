@@ -12,7 +12,7 @@ struct BoardView: View {
     var onHover: (Bool) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduced
     private let amber = Color(red: 1, green: 0.62, blue: 0.20)
-    private var warning: Bool { state == .paused || state == .alert }
+    private var warning: Bool { state == .paused || state == .pausedCompact || state == .alert }
     private var active: Bool { state == .expanded || state == .compact }
 
     private func color(_ rgb: SIMD3<Float>) -> Color {
@@ -31,7 +31,7 @@ struct BoardView: View {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(amber)
                     VStack(alignment: .leading, spacing: 6) {
                         Text(alert).font(.system(size: 11.5))
-                        Text("Resume from menu bar / window (Touch ID)").font(.caption2).foregroundStyle(amber)
+                        Text("Click to open MirrorUse Settings (Touch ID to resume)").font(.caption2).foregroundStyle(amber)
                     }.fixedSize(horizontal: false, vertical: true)
                 }.padding(14).frame(width: 300, alignment: .leading)
             } else {
@@ -44,7 +44,7 @@ struct BoardView: View {
                             .overlay(Circle().fill(tint).frame(width: 7, height: 7).shadow(color: tint, radius: 4))
                     }.frame(width: 24, height: 24)
                     if state == .paused {
-                        Text("Paused · Touch ID to resume").foregroundStyle(amber).fontWeight(.medium)
+                        Text("Paused · Click to open Settings").foregroundStyle(amber).fontWeight(.medium)
                     } else if state == .done {
                         Text("Done")
                     } else if let row = rows.last, state == .expanded {
@@ -68,9 +68,11 @@ struct BoardView: View {
                                         .pillSurface(.red.opacity(0.22), border: .red.opacity(0.55))
                                 }
                                 .contentShape(Capsule(style: .circular))
-                        }.buttonStyle(.plain).accessibilityLabel("Stop all actions")
+                        }.buttonStyle(.plain)
+                            .background { if live { StopAnchor() } }
+                            .accessibilityLabel("Stop all actions")
                     }
-                }.font(.system(size: 12)).padding(.horizontal, 8).frame(height: 38)
+                }.font(.system(size: 12)).padding(.horizontal, state == .pausedCompact ? 7 : 8).frame(height: 38)
                 if drawer {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(rows) { row in
@@ -93,6 +95,19 @@ struct BoardView: View {
         .environment(\.colorScheme, .dark)
         .onHover(perform: onHover)
     }
+}
+
+// Track the actual button even when the drawer is wider than its header.
+private struct StopAnchor: NSViewRepresentable {
+    final class Anchor: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            (window as? BoardPanel)?.stopAnchor = self
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) {}
 }
 
 private extension InsettableShape {

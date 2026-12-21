@@ -85,6 +85,7 @@ enum Samples {
 #Preview("Expanded") { Samples.pill(.expanded) }
 #Preview("Multiple lanes") { Samples.pill(.expanded, multi: true) }
 #Preview("Paused") { Samples.pill(.paused) }
+#Preview("Paused compact") { Samples.pill(.pausedCompact) }
 #Preview("Done") { Samples.pill(.done) }
 #Preview("Security alert") { Samples.pill(.alert) }
 #Preview("Appearance") { Samples.window }

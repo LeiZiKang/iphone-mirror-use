@@ -254,7 +254,7 @@ struct MainView: View {
 }
 
 @MainActor
-final class MainWindowController {
+final class MainWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private let model: MirrorUseModel
     private let actions: MirrorUseActions
@@ -273,18 +273,28 @@ final class MainWindowController {
                 backing: .buffered,
                 defer: false
             )
+            w.delegate = self
             w.title = "MirrorUse"
             w.isReleasedWhenClosed = false
             w.contentView = NSHostingView(rootView: MainView(model: model, actions: actions))
             w.center()
             window = w
         }
+        guard let window else { return }
+        if Presence.current == .menuBarOnly { NSApp.setActivationPolicy(.regular) }
         if activate {
-            window?.makeKeyAndOrderFront(nil)
-            NSApp.activate()
-        } else {
-            window?.orderFrontRegardless()
+            NSApp.unhide(nil)
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            NSRunningApplication.current.activate(options: [.activateAllWindows])
+            window.makeKeyAndOrderFront(nil)
         }
+        window.orderFrontRegardless()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard Presence.current == .menuBarOnly else { return }
+        NSApp.setActivationPolicy(.accessory)
+        NSApp.applicationIconImage = nil
     }
 
     var isVisible: Bool { window?.isVisible == true }
