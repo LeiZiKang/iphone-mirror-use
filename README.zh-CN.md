@@ -17,7 +17,7 @@
 - **专属暂存剪贴板与受保护原子粘贴**：Agent 通过 `mirror_clipboard` 把文本存在 MirrorUse 私有槽位里（暂存期 0 触碰 Mac 剪贴板）；粘贴时持全局剪贴板锁短暂借道，附带 `TransientType` 标记、跨语言快捷键触发 `Cmd+V`、轮询 `changeCount` 检测外部抢写（冲突自动 Undo 并重试最多 3 次），结束后完整还原你的多格式原剪贴板。短文本仍保持 100% 零剪贴板直输。
 - **多 Agent 与多窗口并行**：`LaneGate` 按窗口排队、跨 App 并行（多窗口 Mac App 支持 `--window`），Mac / iOS-on-Mac App 走纯后台 `AXPress`、`AXScroll`、防闪退 `AXValue` 输入、`mirror_menu` 与模态弹窗拦截。
 - **可扩展应用白名单与经验包**：通过 `~/.config/iphone-mirror-use/apps.json` 动态登记任意 Mac 或 Mac 上运行的 iOS App（`mirror-use app discover` / `add`），并用 `~/.config/iphone-mirror-use/packs/` 沉淀可复用的 `{{param}}` 经验配方。
-- **不可关闭的 Metal 光效与浮动急停**：被操作窗口边缘始终环绕贴合圆角的 GPU 光效（Violet、Sapphire、Frost、Mint；暂停为琥珀色），单个可拖动的浮动胶囊内含红色 Stop 按钮，只有你本人用 Touch ID 或密码才能恢复。
+- **不可关闭的 Metal 光效与浮动急停**：被操作窗口边缘始终环绕贴合圆角的 GPU 光效（Violet、Sapphire、Frost、Mint；暂停为琥珀色），单个可拖动的浮动胶囊内含红色 Stop 按钮，只有你本人用 Touch ID 或密码才能恢复。点击胶囊或警告卡片打开设置，红色 ■ 可立即急停且不抢焦点。暂停四秒后，琥珀色小球会停在屏幕边缘，悬停展开，点击打开设置。
 - **防篡改审计链**：所有操作统一在 `MirrorUse.app` 守护进程内执行（已移除 `--direct`），写入内核识别调用者的钥匙串签名 SHA-256 哈希链与 macOS 统一日志，并支持可选 root 管理员日志助手（`./scripts/build-app.sh --system`）。
 
 | 托管专属剪贴板流水线 | 看得见、查得到、一键停得住 |

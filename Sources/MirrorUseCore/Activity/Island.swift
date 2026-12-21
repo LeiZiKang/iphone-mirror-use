@@ -1,13 +1,29 @@
 import Foundation
 
 public enum Island {
-    public enum State { case alert, paused, expanded, compact, done, hidden }
+    public enum State { case alert, paused, pausedCompact, expanded, compact, done, hidden }
 
     public static func state(alert: Bool, paused: Bool, active: Bool, hover: Bool, age: TimeInterval) -> State {
         if alert { return .alert }
-        if paused { return age < 4 ? .paused : .hidden }
+        if paused { return hover || age < 4 ? .paused : .pausedCompact }
         if !active { return age < 1.2 ? .done : .hidden }
         return hover || age < 1.8 ? .expanded : .compact
+    }
+
+    public struct Press {
+        private let stop: Bool
+        public private(set) var dragging = false
+
+        public init(onStopButton: Bool) { stop = onStopButton }
+
+        public mutating func move(dx: CGFloat, dy: CGFloat) {
+            dragging = dragging || hypot(dx, dy) > 4
+        }
+
+        public func finish(onStop: () -> Void, onOpenSettings: () -> Void) {
+            guard !dragging else { return }
+            if stop { onStop() } else { onOpenSettings() }
+        }
     }
 
     public static func screen<T>(_ screens: [T], saved: String?, main: T?, name: (T) -> String) -> T? {
