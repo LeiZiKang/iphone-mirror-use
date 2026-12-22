@@ -564,6 +564,16 @@
         <div class="release-list">
           <article class="release">
             <div class="release-head">
+              <span class="release-ver">v0.3.2</span>
+              <span class="release-date">2026-12-22</span>
+            </div>
+            <ul>
+              <li data-i18n="cl_032">The floating orb stays pinned as it expands on hover. Dragging snaps to the edge nearest the visible pill’s center.</li>
+            </ul>
+          </article>
+
+          <article class="release">
+            <div class="release-head">
               <span class="release-ver">v0.3.1</span>
               <span class="release-date">2026-12-21</span>
             </div>
@@ -655,6 +665,7 @@
         s2_t: "Hash-Chained Audit Log & Protected Apps", s2_d: "Every request records kernel-resolved caller identity (agent, model, effort, session) in a Keychain-signed chain, with an optional root-owned SMAppService helper (--system). System Settings, Keychain, password managers, terminals, and MirrorUse itself are refused.",
         cl_label: "Changelog", cl_title: "Recent releases and verified milestones", cl_desc: "Tracked in Keep a Changelog format inside the repository.",
         cadence_title: "Update Cadence", cadence_hint: "Hover any bar for daily commits",
+        cl_032: "The floating orb stays pinned as it expands on hover. Dragging snaps to the edge nearest the visible pill’s center.",
         cl_031: "Click the floating pill or alert to open Settings. After four seconds on pause, an amber orb stays at the screen edge. The red Stop button keeps focus in your current app.",
         cl_030: "Drag the Dynamic Island Stop pill to either screen edge. Choose Dock, menu bar or both. Mac fill and batch input is redacted before focus changes. Root audit reads require a trusted installation. GitHub Actions tests and packages the app.",
         cl_u1: "<strong>Managed Staging Clipboard &amp; Guarded Atomic Paste:</strong> Added <code>mirror_clipboard</code> (MCP tool #19) and <code>mirror-use clipboard</code> CLI with private memory slots, global pasteboard lock, multi-type snapshot/restore, transient clipboard-manager markers, locale-independent shortcut Paste/Undo, and <code>changeCount</code> conflict detection with Undo + retry.",
@@ -695,6 +706,7 @@
         s2_t: "防篡改审计链与受保护 App 拒绝", s2_d: "每次请求由内核识别调用方（Agent、模型、effort、会话），写入钥匙串签名哈希链，并支持可选 root 守护助手（--system）。系统设置、钥匙串、密码管理器、终端和 MirrorUse 自身默认拒绝操作。",
         cl_label: "更新日志", cl_title: "近期发布与已验证里程碑", cl_desc: "遵循 Keep a Changelog 格式，与仓库内 CHANGELOG.md 同步维护。",
         cadence_title: "更新频率", cadence_hint: "悬停柱状图查看每日提交详情",
+        cl_032: "悬停展开时，浮动小球贴边不再左右晃动。拖动后会按可见胶囊的中心位置就近吸附。",
         cl_031: "点击浮动胶囊或警告卡片打开设置。暂停四秒后，琥珀色小球会停在屏幕边缘。点击红色急停按钮不会抢走当前应用的焦点。",
         cl_030: "将灵动岛急停胶囊拖到屏幕任一侧。可选 Dock、菜单栏或同时显示。Mac 填写和批量操作在焦点切换前脱敏。管理员审计读取要求可信安装。GitHub Actions 自动测试和打包。",
         cl_u1: "<strong>专属暂存剪贴板与受保护原子粘贴：</strong>新增 <code>mirror_clipboard</code>（第 19 个 MCP 工具）与 <code>mirror-use clipboard</code> CLI，支持私有内存槽位、全局剪贴板锁、多格式快照还原、TransientType 标记、跨语言快捷键粘贴/撤销及 <code>changeCount</code> 外部抢写检测与自动撤销重试。",
@@ -721,7 +733,7 @@
 mirror-use snapshot
 
 # Tap + clear + auto-routed input + settle + fresh snapshot
-mirror-use fill --target @3 --text "你好，新版本 v0.3.1 已准备好发布！" --enter --settle --observe snapshot
+mirror-use fill --target @3 --text "你好，新版本 v0.3.2 已准备好发布！" --enter --settle --observe snapshot
 
 # Multi-window Mac app (e.g. Xcode)
 mirror-use --app xcode --window MyApp menu "Product > Build"`,
@@ -815,10 +827,10 @@ mirror-use clipboard paste --slot release --target @3 --settle --observe snapsho
         refs.forEach(r => r.style.display = "inline-block");
         input.classList.add("active");
         cap.textContent = "iPhone Mirroring · Pasted · 318 ms";
-        inputText.textContent = "新版本 v0.3.1 已通过 70/70 测试，随时可发版！";
+        inputText.textContent = "新版本 v0.3.2 已通过 73/73 测试，随时可发版！";
         pbStrip.textContent = "Mac Clipboard: restored";
         log.innerHTML =
-          `<span class="log-k">$ mirror_fill(target: "@3", text: "新版本 v0.3.1 已通过 70/70 测试，随时可发版！")</span>\n` +
+          `<span class="log-k">$ mirror_fill(target: "@3", text: "新版本 v0.3.2 已通过 73/73 测试，随时可发版！")</span>\n` +
           `<span class="log-dim">auto -> mixed/long CJK detected -> managedPaste</span>\n` +
           `1. snapshot Mac clipboard (PNG + text)\n` +
           `2. write TransientType + AXMenuBar Cmd+V\n` +
