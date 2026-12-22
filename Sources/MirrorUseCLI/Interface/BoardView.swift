@@ -1,7 +1,26 @@
 import SwiftUI
 import MirrorUseCore
 
+@MainActor
+final class BoardModel: ObservableObject {
+    @Published var pill: PillContent
+    @Published var dockedLeft = false
+
+    init(_ pill: PillContent) { self.pill = pill }
+}
+
 struct BoardView: View {
+    @ObservedObject var model: BoardModel
+
+    var body: some View {
+        model.pill
+            .background { PillAnchor() }
+            .frame(width: BoardPanel.canvas.width, height: BoardPanel.canvas.height,
+                   alignment: model.dockedLeft ? .leading : .trailing)
+    }
+}
+
+struct PillContent: View {
     let state: Island.State
     var rows: [ActivityBoard.Row] = []
     var alert: String?
@@ -9,7 +28,6 @@ struct BoardView: View {
     var hover = false
     var live = false
     var onStop: () -> Void = {}
-    var onHover: (Bool) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduced
     private let amber = Color(red: 1, green: 0.62, blue: 0.20)
     private var warning: Bool { state == .paused || state == .pausedCompact || state == .alert }
@@ -84,6 +102,7 @@ struct BoardView: View {
                 }
             }
         }
+        .fixedSize()
         .background {
             if state == .alert || drawer {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -93,7 +112,6 @@ struct BoardView: View {
             }
         }
         .environment(\.colorScheme, .dark)
-        .onHover(perform: onHover)
     }
 }
 
