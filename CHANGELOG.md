@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.2] — 2026-12-22
+
+### Fixed
+
+- The floating orb now expands without left-right wobble. A stationary 320×180 pt transparent canvas keeps the docked edge fixed. AppKit `PillAnchor` tracking waits 110 ms and uses a 6 pt hysteresis margin before collapsing the pill.
+- Dragging now snaps to the edge nearest the visible pill’s center.
+- Three new AppKit tests cover panel geometry, hover hysteresis and drag snapping. All 73/73 tests passed.
+
 ## [0.3.1] — 2026-12-21
 
 ### Changed

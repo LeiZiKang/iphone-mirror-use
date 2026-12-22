@@ -61,13 +61,13 @@ struct GlowPreviewCanvas: NSViewRepresentable {
 
 @MainActor
 enum Samples {
-    static func pill(_ state: Island.State, multi: Bool = false) -> BoardView {
+    static func pill(_ state: Island.State, multi: Bool = false) -> PillContent {
         let date = Date()
         let rows = [
             ActivityBoard.Row(id: 1, app: "Notes", action: "type", detail: "Hello", caller: "Agent A", started: date),
             ActivityBoard.Row(id: 2, app: "Safari", action: "click", detail: "Search", caller: "Agent B", started: date)
         ]
-        return BoardView(state: state, rows: multi ? rows : [rows[1]],
+        return PillContent(state: state, rows: multi ? rows : [rows[1]],
                          alert: state == .alert ? "Audit log integrity check failed. Review the log before resuming." : nil,
                          hover: multi)
     }

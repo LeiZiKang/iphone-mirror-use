@@ -110,19 +110,22 @@ final class ActivityBoard {
         let fresh = panel == nil
         if fresh { panel = makePanel() }
         panel?.active = state == .expanded || state == .compact
-        let view = BoardView(state: state, rows: rows, alert: alert, notice: notice,
-                             hover: hovering, live: true, onStop: onStop) { [weak self] inside in
-            guard let self, self.hovering != inside else { return }
-            self.hovering = inside
-            self.refresh()
-        }
-        if let host = panel?.contentView as? FirstMouseHostingView<BoardView> {
-            host.rootView = view
+        guard let panel else { return }
+        let pill = PillContent(state: state, rows: rows, alert: alert, notice: notice,
+                               hover: hovering, live: true, onStop: onStop)
+        if fresh {
+            panel.onHover = { [weak self] inside in
+                guard let self, self.hovering != inside else { return }
+                self.hovering = inside
+                self.refresh()
+            }
+            panel.model.pill = pill
+            panel.contentView = FirstMouseHostingView(rootView: BoardView(model: panel.model))
+            layout()
+            panel.orderFrontRegardless()
         } else {
-            panel?.contentView = FirstMouseHostingView(rootView: view)
+            panel.update(pill)
         }
-        layout(duration: fresh ? 0 : 0.18)
-        if fresh { panel?.orderFrontRegardless() }
     }
 
     private func snap(_ center: CGPoint) {
@@ -136,11 +139,12 @@ final class ActivityBoard {
     }
 
     private func layout(duration: Double = 0) {
-        guard let panel, !panel.dragging, let host = panel.contentView,
+        guard let panel, !panel.dragging, panel.contentView != nil,
               let screen = Island.screen(NSScreen.screens, saved: defaults?.string(forKey: "islandScreenName"),
                                          main: NSScreen.main, name: { $0.localizedName }) else { return }
-        let frame = Island.frame(in: screen.visibleFrame, size: host.fittingSize,
-                                 left: defaults?.string(forKey: "islandDockSide") == "left",
+        panel.model.dockedLeft = defaults?.string(forKey: "islandDockSide") == "left"
+        let frame = Island.frame(in: screen.visibleFrame, size: BoardPanel.canvas,
+                                 left: panel.model.dockedLeft,
                                  y: defaults?.object(forKey: "islandNormalizedY") as? Double ?? 0.22)
         if duration == 0 || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             panel.setFrame(frame, display: true)
@@ -155,7 +159,7 @@ final class ActivityBoard {
 
     private func makePanel() -> BoardPanel {
         let p = BoardPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 76, height: 38),
+            contentRect: NSRect(origin: .zero, size: BoardPanel.canvas),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -177,6 +181,21 @@ final class ActivityBoard {
 }
 
 final class BoardPanel: NSPanel {
+    static let canvas = CGSize(width: 320, height: 180)
+    let model = BoardModel(PillContent(state: .hidden))
+    weak var pillAnchor: PillAnchor.Anchor?
+    var onHover: (Bool) -> Void = { _ in }
+
+    func update(_ pill: PillContent) {
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        withAnimation(reduced ? nil : .snappy(duration: 0.2, extraBounce: 0),
+                      completionCriteria: .removed) {
+            model.pill = pill
+        } completion: { [weak self] in
+            self?.invalidateShadow()
+        }
+    }
+
     var snap: ((CGPoint) -> Void)?
     weak var stopAnchor: NSView?
     var active = false
@@ -191,6 +210,8 @@ final class BoardPanel: NSPanel {
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
         case .leftMouseDown:
+            guard let anchor = pillAnchor, anchor.window === self,
+                  anchor.bounds.contains(anchor.convert(event.locationInWindow, from: nil)) else { return }
             start = convertPoint(toScreen: event.locationInWindow)
             origin = frame.origin
             let hit = active && stopAnchor.map { anchor in
@@ -211,7 +232,10 @@ final class BoardPanel: NSPanel {
             }
             if event.type == .leftMouseUp {
                 press = nil
-                if current.dragging { snap?(CGPoint(x: frame.midX, y: frame.midY)) }
+                if current.dragging, let rect = pillAnchor?.screenRect {
+                    snap?(CGPoint(x: rect.midX, y: rect.midY))
+                    pillAnchor?.resolveExit()
+                }
                 current.finish(onStop: onStop, onOpenSettings: onOpenSettings)
             }
         default: super.sendEvent(event)
