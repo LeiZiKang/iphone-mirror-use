@@ -191,4 +191,4 @@ mirror-use --app xcode --window MyApp menu "View > Navigators > Find"
 
 ## 开源协议
 
-[MIT](LICENSE)
+[MITNC-1.1](LICENSE)
